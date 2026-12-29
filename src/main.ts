@@ -1,3 +1,8 @@
+import { createPhysics } from './engine/physics'
+import havokUrl from '@babylonjs/havok/lib/esm/HavokPhysics.wasm?url'
+import { chapterOf, chapters } from './game/journey'
+import { decision as storyDecision, outcomes } from './game/campaign'
+import './ui/journal.css'
 import { Narration } from './engine/voice'
 import { voiceTrack } from './game/dialogue'
 import { SceneViewer, subjects } from './game/viewer'
@@ -17,6 +22,7 @@ import {
   wrap,
   bearing,
   height,
+  readCheckpoint,
   type Checkpoint,
 } from './game/expedition'
 import { get, set, persist, restore } from './game/storage'
@@ -91,9 +97,9 @@ function audio() {
   set('mute', muted ? '1' : '0')
 }
 function refreshSave() {
-  const forest = save && save.stage >= 11
-  text('chapterNo', forest ? 'Chapter 02' : 'Chapter 01')
-  text('chapterName', forest ? 'Timberline' : 'Glacial Lake')
+  const chapter = chapterOf(save?.stage ?? 0)
+  text('chapterNo', 'Chapter 0' + chapter)
+  text('chapterName', chapters[chapter - 1])
   show('resumeGame', !!save)
   el('newGame').classList.toggle('primary', !save)
 }
@@ -134,6 +140,7 @@ function size() {
   }
 }
 function close() {
+  if (running && game.mode === 'play' && !viewer) hud.hidden = clean
   modal.hidden = true
   modal.dataset.panel = ''
   resetInput()
@@ -155,7 +162,12 @@ function panel(key: string, label: string) {
   buttons.replaceChildren()
   body.replaceChildren()
   el('dialog').scrollTop = 0
-  sound.update(clock, 0, 0, true)
+  // Keep the conversation audible while the player considers a reply.
+  const speaking = key === 'choice' && [30, 33].includes(game.stage)
+  modal.dataset.speaking = String(speaking)
+  if (speaking) hud.hidden = true
+  if (speaking) sound.update(clock, weather(game).storm, weather(game).heat, false)
+  else sound.update(clock, 0, 0, true)
   requestAnimationFrame(() => {
     modal.querySelector<HTMLElement>('button')?.focus({ preventScroll: true })
   })
@@ -202,7 +214,7 @@ function settings() {
   })
   const control = document.createElement('label')
   control.className = 'row'
-  control.textContent = 'Mara’s voice'
+  control.textContent = 'Dialogue volume'
   const volume = document.createElement('input')
   volume.type = 'range'
   volume.id = 'voiceVolume'
@@ -231,17 +243,66 @@ function settings() {
     settings()
   })
   line('Adaptive adjusts resolution as you play. Use Performance for lower-powered devices.')
+  if (save) option('Export checkpoint', exportCheckpoint).id = 'exportCheckpoint'
+  if (!running) option('Import checkpoint', pickCheckpoint).id = 'importCheckpoint'
   option('Credits', credits)
   option('Back', back)
+}
+function exportCheckpoint() {
+  if (!save) return
+  const data = new Blob([JSON.stringify(save)], { type: 'application/json' })
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(data)
+  link.download = 'Northbound-Chapter-' + chapterOf(save.stage) + '.json'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+}
+function pickCheckpoint() {
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.accept = '.json,application/json'
+  input.onchange = async () => {
+    const file = input.files?.[0]
+    if (!file) return
+    let recovered: Checkpoint | null = null
+    try {
+      if (file.size <= 32768) recovered = readCheckpoint(JSON.parse(await file.text()))
+    } catch {
+      recovered = null
+    }
+    await ready
+    if (running || modal.dataset.panel !== 'settings') return
+    panel('import', 'Import checkpoint')
+    if (!recovered) {
+      line('This file is not a valid Northbound checkpoint. Your progress is unchanged.')
+      option('Back', settings, true)
+      return
+    }
+    const next = recovered
+    row('Chapter', chapters[chapterOf(next.stage) - 1])
+    row('Objective', next.journey.ending ? outcomes[next.journey.ending].title : actions[next.stage][0])
+    if (save) line('Importing replaces your current checkpoint. You can export a copy first.')
+    option(
+      save ? 'Replace checkpoint' : 'Import',
+      () => {
+        game.onSave(next)
+        close()
+      },
+      true,
+    ).id = 'confirmImport'
+    if (save) option('Export current checkpoint', exportCheckpoint)
+    option('Cancel', settings)
+  }
+  input.click()
 }
 function credits() {
   panel('credits', 'Credits')
   line('Northbound is an original survival story. Mara Voss and Kite are fictional characters.')
   line(
-    'Mara’s dialogue, footsteps, river and wildlife recordings were generated with Sound and edited for the game.',
+    'Dialogue, footsteps, river and wildlife recordings were generated with Sound and edited for the game.',
   )
   line(
-    'Built with Blender, WebGL 2, TypeScript and gl-matrix. Noto Sans by Google. The title art, mountain panoramas, ice, foliage and surface textures use generated imagery.',
+    'Built with Blender, WebGL 2, Babylon.js 9, Havok, TypeScript and gl-matrix. Noto Sans by Google. The title art, mountain panoramas, ice, foliage and surface textures use generated imagery.',
   )
   option('Back', settings)
 }
@@ -253,11 +314,13 @@ function controls() {
   row('Use or walk to objective', 'E or action button')
   row('Kite commands', 'Q or paw button')
   row('Field pack and skills', 'I or pack button')
+  row('Crouch or stand', 'C or crouch button')
+  row('Trail journal', 'J or Pause menu')
   row('Pause', 'Esc or pause button')
   row('Hide or show HUD', 'H')
   row('Replay dialogue', 'V')
   line(
-    'Travel manually to explore. Select Guide to follow a safe route. The dark patch in the middle of the lake is thin ice.',
+    'Travel manually to explore. Select Guide me to reach the next objective. The dark patch in the middle of the lake is thin ice.',
   )
   line(
     'Use trail marks to train skills in the field pack. Craft supplies by the fire before setting out for Timberline.',
@@ -271,6 +334,7 @@ function pause() {
   if (storageWarning) line('Storage is unavailable. Your checkpoint lasts until you close this page.')
   else if (game.mode === 'play') line('Progress saves at each objective.')
   option('Resume', close, true)
+  option('Trail journal', journal)
   option('Controls', controls)
   option('Settings', settings)
   option('Return to title', home)
@@ -283,10 +347,43 @@ function pack(backTo: () => void = close) {
   option('Back', backTo)
 }
 
-function encounter(kind: 'river' | 'wolf') {
+function journal() {
+  const s = game.state
+  const chapter = chapterOf(s.stage)
+  const j = s.journey
+  panel('journal', 'Trail journal')
+  for (let i = 0; i < chapters.length; i++) {
+    const step = document.createElement('div')
+    step.className = 'journal-step'
+    const status = i < chapter - 1 ? 'passed' : i === chapter - 1 ? 'current' : 'ahead'
+    step.dataset.status = status
+    const name = document.createElement('strong')
+    name.textContent = '0' + (i + 1) + '   ' + chapters[i]
+    const detail = document.createElement('span')
+    detail.textContent = status === 'current' ? game.label : status === 'ahead' ? 'Ahead' : 'Complete'
+    step.append(name, detail)
+    body.append(step)
+  }
+  if (s.route) row('River', s.route === 'ford' ? 'Shallow ford' : 'Spruce bridge')
+  if (j.rope) row('Canyon', j.rope === 'secure' ? 'Secured the line' : 'Crossed in a hurry')
+  if (j.aid)
+    row(
+      'Surveyor',
+      j.aid === 'rescue'
+        ? s.stage > 31
+          ? 'Eli joined your party'
+          : 'Return to Eli'
+        : 'Left for the ground crew',
+    )
+  if (j.frequency) row('Radio', j.frequency === 'ridge' ? 'Channel 7 · Air' : 'Channel 3 · Ground')
+  if (j.window) row('Weather', j.window === 'wait' ? 'Waited for a break' : 'Climbed into the squall')
+  option('Back to trail', close, true)
+}
+function encounter(kind: 'river' | 'wolf' | 'journey') {
   const s = game.state
   const water = kind === 'river'
-  panel('choice', water ? 'The crossing' : 'Wolf on the trail')
+  const story = kind === 'journey' ? storyDecision(s) : null
+  panel('choice', story ? story.title : water ? 'The crossing' : 'Wolf on the trail')
   const decision = (id: string, label: string, detail: string, act: () => void) => {
     const button = option(
       '',
@@ -305,7 +402,10 @@ function encounter(kind: 'river' | 'wolf') {
     description.textContent = detail
     button.append(name, description)
   }
-  if (water) {
+  if (story) {
+    line(story.body)
+    for (const [id, name, detail] of story.choices) decision(id, name, detail, () => game.respond(id))
+  } else if (water) {
     line('The survey trail splits at the river. Pick a route for both of you.')
     decision(
       'bridge',
@@ -381,11 +481,83 @@ function home() {
   sound.update(clock, 0, 0, true)
   refreshSave()
 }
+function resumeTrail(step: () => void) {
+  close()
+  clean = false
+  voice.stop()
+  step()
+  clock = 0
+  last = 0
+}
+function finalScene() {
+  const s = game.state
+  const j = s.journey
+  const key = j.ending
+  if (!key) return
+  panel('conclusion', outcomes[key].title)
+  modal.dataset.outcome = key
+  const image = document.createElement('div')
+  image.className = 'ending-stamp'
+  image.textContent = '06   /   LAST RIDGE'
+  body.append(image)
+  line(outcomes[key].body)
+  if (key === 'silence') {
+    const reason =
+      s.warmth < 12
+        ? 'The cold forced a retreat.'
+        : s.trust < 60 || s.rpg.fear > 92
+          ? 'Kite needed rest and reassurance.'
+          : 'The climb required more medical support.'
+    line(reason + ' Return to camp to choose another way up.')
+  } else {
+    line(
+      j.aid === 'rescue'
+        ? 'Eli clears the pass with the rescue party.'
+        : j.frequency === 'valley'
+          ? 'Ruth radios that the crew has reached Eli.'
+          : 'Ruth leads the second team back to the sled.',
+    )
+  }
+  row('Kite’s trust', Math.round(s.trust) + '%')
+  row('Mara’s health', Math.round(s.rpg.health) + '%')
+  option(
+    key === 'silence' ? 'Retry from relay camp' : 'Replay the last ridge',
+    () => resumeTrail(() => game.retryRidge()),
+    key === 'silence',
+  ).id = 'retryRidge'
+  option('Return to title', home, key !== 'silence')
+}
 function ending() {
   const s = game.state
-  const second = game.stage === 16
-  panel('ending', second ? 'Above the Cut' : 'First light')
-  if (second) {
+  if (s.journey.ending) return finalScene()
+  const chapter = chapterOf(s.stage)
+  const second = chapter === 2
+  const names = [
+    'First light',
+    'Above the Cut',
+    'Below the bluff',
+    'A light in the storm',
+    'The last forecast',
+  ]
+  panel('ending', names[chapter - 1])
+  if (chapter === 3) {
+    line(
+      'The canyon narrows into a twisting chute. In the shelter of the bluff, Kite puts his head on Mara’s boots.',
+    )
+    row('Canyon crossing', s.journey.rope === 'secure' ? 'Clipped in' : 'Quick crossing')
+    row('Bear encounter', s.journey.bear === 'wait' ? 'Waited in cover' : 'Lower trail')
+  } else if (chapter === 4) {
+    line('A faint red light pulses through the blowing snow. Someone has power at the old station.')
+    row('Windbreak', s.journey.shelter === 'lined' ? 'Lined shelter' : 'Quick screen')
+    row('Navigation', s.journey.trail === 'scent' ? 'Followed Kite' : 'Compass')
+  } else if (chapter === 5) {
+    line(
+      'Ruth marks one last climb on the map. A pilot called Jo will look for a signal above the pass.',
+    )
+    row('Eli', s.journey.aid === 'rescue' ? 'Traveling with you' : 'Awaiting ground crew')
+    if (s.journey.bait) line('Your last bait and one spruce offcut will be used for a snare overnight.')
+    row('Radio', s.journey.frequency === 'ridge' ? 'Pilot frequency' : 'Ground frequency')
+  } else if (second) {
     line(
       'A line of old cairns runs down into the canyon. Mara and Kite settle on the ridge for the night.',
     )
@@ -398,26 +570,20 @@ function ending() {
   row('Kite’s trust', Math.round(s.trust) + '%')
   row('Warmth', Math.round(s.warmth) + '%')
   row('Unspent trail marks', String(s.rpg.marks))
-  if (second) line('You reached the end of Timberline. The next chapter is The Cut.')
-  else
-    option(
-      'Continue to Timberline',
-      () => {
-        close()
-        clean = false
-        game.enterTimberline()
-        clock = 0
-        last = 0
-      },
-      true,
-    ).id = 'enterTimberline'
+  const next = option(
+    'Continue to ' + chapters[chapter],
+    () => resumeTrail(() => (chapter === 1 ? game.enterTimberline() : game.continueTrail())),
+    true,
+  )
+  next.id = chapter === 1 ? 'enterTimberline' : 'nextChapter'
   option('Field pack', () => pack(ending))
   option(second ? 'Explore the ridge' : 'Stay at camp', () => {
+    if (chapter >= 3) game.state.journey.ready = false
     close()
     game.mode = 'play'
     game.elapsed = 0
   })
-  option('Return to title', home, second)
+  option('Return to title', home)
 }
 function collapsed() {
   voice.stop()
@@ -446,7 +612,7 @@ async function readAsset(path: string) {
     for (let i = 0; i < bytes.length; i++) bytes[i] = decoded.charCodeAt(i)
     return bytes.buffer
   }
-  const res = await fetch('./' + path)
+  const res = await fetch(new URL(path, document.baseURI))
   if (!res.ok) throw new Error('Missing ' + path)
   return await res.arrayBuffer()
 }
@@ -487,12 +653,24 @@ async function loadAssets() {
   renderer = new Renderer(gl, assets, phone || quality === 1)
   progress.value = progress.max
 }
+let collisionWorld: Promise<void> | undefined
+async function loadCollisions() {
+  try {
+    const bytes = window.NB_PACK ? await readAsset('physics/havok.wasm') : await readAsset(havokUrl)
+    const world = await createPhysics(bytes)
+    game.onMove = world.move
+    canvas.dataset.physics = 'havok'
+  } catch (error) {
+    canvas.dataset.physics = 'terrain'
+    console.warn('Physics unavailable. Using terrain and route bounds.', error)
+  }
+}
 async function start(checkpoint?: Checkpoint, inspect = false) {
   if (!loading.hidden) return
   sound.unlock()
   voice.restart()
   close()
-  text('loadText', checkpoint && checkpoint.stage >= 11 ? 'Loading Timberline' : 'Loading Glacial Lake')
+  text('loadText', 'Loading ' + chapters[chapterOf(checkpoint?.stage ?? 0) - 1])
   show('utilities', false)
   loading.hidden = false
   running = false
@@ -500,6 +678,7 @@ async function start(checkpoint?: Checkpoint, inspect = false) {
   try {
     await ready
     const audioAssets = Promise.all([
+      inspect ? undefined : (collisionWorld ??= loadCollisions()),
       sound.loadField(() => readAsset('audio/wild.mp3')),
       inspect ? undefined : voice.load(() => readAsset(voiceTrack)),
     ])
@@ -614,9 +793,9 @@ function escapeKey() {
   if (!modal.hidden) {
     const key = modal.dataset.panel ?? ''
     if (key === 'pack') leavePack()
-    else if (key === 'credits') settings()
+    else if (key === 'credits' || key === 'import') settings()
     else if (['settings', 'controls'].includes(key)) back()
-    else if (!['ending', 'collapsed'].includes(key)) close()
+    else if (!['ending', 'conclusion', 'collapsed'].includes(key)) close()
   } else pause()
 }
 click('how', controls)
@@ -639,6 +818,12 @@ click('skip', skip)
 click('act', act)
 click('inventory', () => pack())
 click('dog', wheel)
+function crouch() {
+  if (paused() || game.mode !== 'play' || viewer) return
+  game.crouched = !game.crouched
+  game.say(game.crouched ? 'Moving quietly.' : 'Standing up.', 1.5)
+}
+click('crouch', crouch)
 const root = document.documentElement
 if (!document.fullscreenEnabled) show('fullscreen', false)
 click('fullscreen', () => {
@@ -704,6 +889,8 @@ window.addEventListener('keydown', (e) => {
   if (k === 'KeyQ') wheel()
   if (k === 'KeyI') pack()
   if (k === 'KeyH') clean = !clean
+  if (k === 'KeyC') crouch()
+  if (k === 'KeyJ') journal()
 })
 window.addEventListener('keyup', (e) => keys.delete(e.code))
 window.addEventListener('blur', () => {
@@ -777,7 +964,7 @@ stick.onlostpointercapture = () => {
   knob.style.transform = ''
 }
 window.addEventListener('resize', () => {
-  if (running && modal.hidden) size()
+  if (running && (modal.hidden || modal.dataset.speaking === 'true')) size()
 })
 function paint(dt: number) {
   if (viewer) {
@@ -810,7 +997,13 @@ function paint(dt: number) {
     el('curtain').style.opacity = String(view.fade)
     text('location', view.caption)
     text('caption', subtitle)
-    if (game.mode === 'ending' && game.elapsed > 6 && !voice.current) ending()
+    if (
+      game.mode === 'ending' &&
+      game.elapsed > (game.stage >= 17 ? 7 : 6) &&
+      !voice.current &&
+      (!sound.scoring || game.elapsed > 13)
+    )
+      ending()
     return
   }
   if (game.mode === 'collapsed') {
@@ -818,7 +1011,10 @@ function paint(dt: number) {
     return
   }
   if (clean) return
-  text('region', game.stage >= 11 ? 'Timberline' : 'Glacial Lake')
+  text('region', chapters[chapterOf(s.stage) - 1])
+  el('crouch').setAttribute('aria-pressed', String(game.crouched))
+  el('crouch').setAttribute('aria-label', game.crouched ? 'Stand up' : 'Crouch')
+  text('stance', game.crouched ? 'Stand' : 'Crouch')
   text('objective', game.label)
   show('marks', s.rpg.marks > 0)
   text('marks', String(s.rpg.marks))
@@ -835,7 +1031,16 @@ function paint(dt: number) {
     el<HTMLMeterElement>(key).value = Math.round(s[key])
   text('order', s.command)
   text('temp', Math.round(s.warmth) + '%' + (s.wet > 0 ? ' WET' : ''))
-  text('action', game.canReach() ? actions[game.stage][2] : game.goTo ? 'Stop walking' : 'Guide me')
+  text(
+    'action',
+    game.canReach() && s.journey.returning
+      ? 'Help Eli'
+      : game.canReach()
+        ? actions[game.stage][2]
+        : game.goTo
+          ? 'Stop walking'
+          : 'Guide me',
+  )
   const warning =
     s.warmth < 30
       ? 'Warmth is low. Check your field pack.'
@@ -891,6 +1096,7 @@ function menu(t: number) {
     brush.fill()
   }
 }
+const dialogueLayout = matchMedia('(min-width: 820px) and (min-aspect-ratio: 6/5)')
 function frame(ms: number) {
   requestAnimationFrame(frame)
   if (document.hidden) return
@@ -902,7 +1108,7 @@ function frame(ms: number) {
   const cinematic = !viewer && (game.mode === 'intro' || game.mode === 'ending')
   const dt = last ? clamp((ms - last) * 0.001, 0, cinematic ? 1 : 0.135) : 0
   last = ms
-  if (!modal.hidden) return
+  if (!modal.hidden && modal.dataset.speaking !== 'true') return
   clock += dt
   if (quality === 0 && !viewer) {
     count++
@@ -918,6 +1124,12 @@ function frame(ms: number) {
     }
   }
   try {
+    if (!modal.hidden) {
+      voice.update(dt)
+      if (dialogueLayout.matches)
+        renderer!.render(game, clock, quality === 1 || adaptive < 0.66, reduced, undefined, true)
+      return
+    }
     paint(dt)
   } catch (error) {
     console.error(error)

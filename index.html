@@ -9,9 +9,9 @@
     <meta name="theme-color" content="#06121d" />
     <meta
       name="description"
-      content="Travel from Glacial Lake into Timberline with Mara and her avalanche dog, Kite."
+      content="Cross six wilderness chapters in the Alaska Range with Mara and her avalanche dog, Kite."
     />
-    <title>Northbound | Glacial Lake and Timberline</title>
+    <title>Northbound | Across the Alaska Range</title>
     <link rel="icon" href="./mark.svg" />
     <link rel="manifest" href="./manifest.webmanifest" />
   </head>
@@ -45,7 +45,7 @@
           <ellipse cx="20.3" cy="11" rx="1.6" ry="2.4" />
           <path d="M7 15q5-10 10 0 5 8-3 5-2-1-4 0-8 3-3-5Z" />
         </symbol>
-        <symbol id="pack" viewBox="0 0 24 24">
+        <symbol id="pack-icon" viewBox="0 0 24 24">
           <rect x="4" y="5" width="16" height="16" rx="4" />
           <path d="M9 5q0-6 6 0M7 20v-7h10v7M9 9h6M2 12v5m20-5v5" />
         </symbol>
@@ -79,7 +79,7 @@
           <button id="options">Settings</button>
         </nav>
       </section>
-      <div id="edition">Chapters 01 and 02 <i></i> v0.6.0</div>
+      <div id="edition">Six chapters <i></i> v0.9.0</div>
     </main>
     <div id="utilities">
       <button id="sound" class="icon" aria-label="Mute sound">
@@ -128,12 +128,19 @@
           ><small id="order"></small>
         </div>
       </div>
+      <button id="crouch" aria-label="Crouch" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="14" cy="4.5" r="2.3" />
+          <path d="m12 9-5 5 7 2-4 5M12 9l4 4h5M7 14l-3 4h4M3 22h17" />
+        </svg>
+        <span id="stance">Crouch</span><kbd>C</kbd>
+      </button>
       <div id="interactions">
         <button id="dog" aria-label="Kite commands">
           <svg><use href="#paw" /></svg><span>Kite</span> <kbd>Q</kbd>
         </button>
         <button id="inventory" aria-label="Open pack">
-          <svg><use href="#pack" /></svg><span>Pack</span> <kbd>I</kbd
+          <svg><use href="#pack-icon" /></svg><span>Pack</span> <kbd>I</kbd
           ><b id="marks" aria-hidden="true" hidden></b>
         </button>
       </div>

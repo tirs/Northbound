@@ -39,7 +39,7 @@ void main(){}
 `
 const world = `
 uniform vec3 eye,light,firePos;
-uniform highp int timber;
+uniform highp int chapter;
 uniform float time,flame,storm,dusk;
 uniform sampler2D mountain,summit;
 float hash(vec2 p){
@@ -56,25 +56,57 @@ vec3 sky(vec3 dir) {
  float frontV=.918-elevation*2.04;
  float backV=.845-elevation*1.36;
  float rear=atan(-dir.x,dir.z);
- vec3 front=texture(summit,vec2(.565+theta*.505,clamp(frontV,.001,.99))).rgb;
+ float offset=chapter==3?.216:chapter==5?-.173:chapter==6?-.091:0.;
+ vec3 front=texture(summit,vec2(.565+theta*.505+offset,clamp(frontV,.001,.99))).rgb;
  vec3 back=texture(mountain,vec2(.5+rear*.225,clamp(backV,.001,.989))).rgb;
  float blend=smoothstep(.819,1.092,abs(theta+.116));
  vec3 plate=mix(front,back,blend);
  vec3 zenith=vec3(.143,.221,.312);
  plate=mix(plate,zenith,smoothstep(-.03,.66,-mix(frontV,backV,blend)));
- if(timber==1){
+ if(chapter>=2){
    plate=mix(plate,plate*vec3(1.22,1.03,.83)+vec3(.072,.036,.012),1.-smoothstep(.07,.51,dir.y));
    plate=mix(vec3(.642,.693,.73),plate,smoothstep(-.048,.045,dir.y));
-   float gleam=max(0.,dot(dir,light));
+   float gleam=clamp(dot(dir,light),0.,1.);
    plate+=vec3(.35,.191,.058)*pow(gleam,12.);
    plate+=vec3(1.7,1.35,.86)*smoothstep(.99965,.99996,gleam);
  }
- float halo=pow(max(0.,dot(dir,light)),29.);
+ if(chapter>=3) {
+   vec2 layer=dir.xz/(.25+max(.01,dir.y));
+   layer.x+=.024*time;
+   float veil=.54*noise(1.3*layer)+.29*noise(layer*vec2(5.4,7.))+ .17*noise(layer*17.);
+   vec3 cloud=mix(vec3(.479,.536,.63),vec3(.87,.895,.92),veil);
+   float cover=smoothstep(.74-storm*.76,.91-storm*.71,veil);
+   plate=mix(plate,cloud,cover*smoothstep(.02,.31,dir.y));
+   if(chapter==6) {
+     float gold=pow(max(0.,dot(dir,light)),4.);
+     plate+=vec3(.22,.077,.0)*gold*(1.-storm);
+     vec2 valley=dir.xz/(.16+abs(dir.y))+.017*time;
+     float mist=.56*noise(2.7*valley)+.31*noise(9.*valley)+.13*noise(19.*valley);
+     float bank=1.-smoothstep(-.11,.06,dir.y-.083*(mist-.4));
+     plate=mix(plate,vec3(.68,.716,.781)*(.84+.35*mist),bank*.69);
+   }
+ }
+ float halo=pow(clamp(dot(dir,light),0.,1.),29.);
  return plate+vec3(1.,.63,.34)*(.135*halo+.54*pow(halo,13.));
+}
+float snowFog(float d,vec3 at){
+ float density=.00695+storm*.0195;
+ if(chapter>=3){
+   float spindrift=smoothstep(.44,.96,storm);
+   float gust=noise((at.xz+vec2(time*3.88,0.))*.098);
+   density+=spindrift*(.014+.038*gust);
+   d=max(0.,d-3.5);
+ }
+ return 1.-exp(-pow(d*density,1.61));
+}
+vec3 snowTint(){
+ if(chapter==4||storm>.9)return vec3(.765,.825,.88);
+ return mix(vec3(.558,.636,.703),vec3(.735,.78,.84),storm);
 }
 vec3 grade(vec3 color,vec2 uv){
  vec2 q=uv-.5;
  color=mix(color,color*vec3(.25,.39,.60),dusk);
+ if(chapter==6)color*=mix(vec3(1.11,1.025,.95),vec3(.85,.94,1.03),storm);
  color=pow(max(color,vec3(0.)),vec3(1.09))*1.025;
  color*=1.0-.46*dot(q,q);
  return color+.018*(hash(gl_FragCoord.xy)-.5);
@@ -99,7 +131,10 @@ void main(){
  vec4 ray=inverseVP*vec4(uv*2.-1.,.95,1.);
  vec3 dir=normalize(ray.xyz/ray.w-eye);
  vec3 c=sky(dir);
- c=mix(c,vec3(.69,.758,.82),storm*.7);
+ if(chapter>=3) {
+  float cover=clamp(.72*storm+.4*smoothstep(.58,.96,storm),0.,1.);
+  c=mix(c,snowTint(),cover);
+ }else c=mix(c,vec3(.69,.758,.82),storm*.7);
  pixel=vec4(grade(c,uv),1.);
 }`
 export const surface =
@@ -120,6 +155,7 @@ uniform sampler2D iceTex;
 uniform highp sampler2DShadow depthMap;
 uniform mat4 shadowVP;
 uniform vec4 actors;
+uniform vec3 contacts[3];
 uniform float texel;
 uniform vec3 wreckPos;
 ` +
@@ -239,7 +275,7 @@ void main(){
  }
  if(kind==4){
    finish=current(P.xz,v,direct);
- }else if(kind==1 && timber==1){
+ }else if(kind==1 && chapter>=2){
    vec2 p=P.xz;
    float age=texture(wearTex,p*.46).r;
    float drift=noise(p*vec2(.61,.34))+.41*noise(p*3.4)+.2*noise(p*15.7);
@@ -257,7 +293,14 @@ void main(){
      ground=mix(ground,granite,cliff*(1.-smoothstep(-207.,-201.,P.z)));
    }
    float contact=.74*exp(-3.8*length(p-actors.xy))+.55*exp(-3.51*length(p-actors.zw));
-   finish=sqrt(ground*(ambient*.825+sunlight*direct*slope*1.39))*(.8+.2*shade)*(1.-contact);
+   if(chapter>=3) {
+     for(int i=0;i<3;i++) {
+       vec3 c=contacts[i];
+       if(c.z>0.)contact+=.63*exp(-c.z*length(p-c.xy));
+     }
+   }
+   finish=sqrt(ground*(ambient*.825+sunlight*direct*slope*1.39))*(.8+.2*shade)*(1.-min(.83,contact));
+   finish+=lantern*.62;
  }else if(kind==1){
   vec2 p=P.xz;
 
@@ -426,6 +469,13 @@ void main(){
     albedo=mix(albedo*.78,pigment,rimHair*.76);
     lightMix=ambient+sunlight*direct*slope*.56;
     sheen*=.059;
+  }else if(kind==6){
+    vec2 atlas=rest.xy+vec2(.67,.31)*rest.z;
+    float fur=noise(atlas*vec2(267.,86.));
+    float fleck=texture(wearTex,atlas*.67).r;
+    albedo*=clamp(.92+.41*(fur-.5)+.51*(fleck-.5),.68,1.25);
+    lightMix+=vec3(.09,.072,.055);
+    sheen*=.35;
   }else if(kind==5){
     float weathering=texture(wearTex,(P.xz+vec2(.65,.34)*P.y)*.52).r;
     vec2 grain=vec2(P.x+P.z,P.y)*vec2(35.,2.);
@@ -443,14 +493,20 @@ void main(){
   }else if(rough<.38) sheen+=sky(reflected)*(.17+rim*.36)*(1.-rough);
   vec3 linear=albedo*(lightMix*(.93+.12*detail)+lantern*(1.+dusk*4.))+sheen;
   finish=sqrt(max(linear,vec3(.0)));
+  if(kind==5 && C.r>2.) {
+   float pulse=C.r>3.?smoothstep(.4,.86,sin(time*3.1)):1.;
+   finish=mix(finish*.18,vec3(1.,C.gb)*(1.23+dusk*1.7),pulse);
+  }
  }
- float haze=1.-exp(-pow(d*(.00695+storm*.0195),1.61));
- vec3 mist=mix(vec3(.558,.636,.703),vec3(.735,.78,.84),storm);
- if(timber==1){
+ float haze=snowFog(d,P);
+ vec3 mist=snowTint();
+ if(chapter>=2) {
    float glow=pow(max(0.,dot(-v,light)),7.);
-   mist=mix(vec3(.605,.689,.761),vec3(1.,.818,.618),glow*.83);
+   float snow=chapter==2?0.:smoothstep(.25,.83,storm);
+   mist=mix(mix(vec3(.605,.689,.761),vec3(1.,.818,.618),glow*.83),mist,snow);
    haze=clamp(haze+glow*.125*smoothstep(1.,25.,d),0.,1.);
-   haze=max(haze,(1.-smoothstep(-7.,8.,P.y))*(1.-smoothstep(-226.,-207.,P.z)));
+   if(chapter==2)haze=max(haze,(1.-smoothstep(-7.,8.,P.y))*(1.-smoothstep(-226.,-207.,P.z)));
+   if(chapter>=3)haze=max(haze,(1.-smoothstep(-23.,-6.,P.y-eye.y))*smoothstep(8.,35.,d));
  }
  finish=mix(finish,mist,clamp(haze,0.,.95));
  pixel=vec4(grade(finish,gl_FragCoord.xy/size),1.);
@@ -461,23 +517,29 @@ precision highp float;
 uniform mat4 viewProjection;
 uniform vec3 eye,source;
 uniform float time,screen,storm;
-uniform highp int style;
+uniform highp int style,chapter;
 out vec4 color;
 flat out float grainSeed;
+flat out vec2 trail;
 float h(float t){return fract(sin(t*17.391+3.23)*4537.15);}
 void main(){
  float i=float(gl_VertexID);
  float a=h(i+5.),b=h(i+7.),c=h(i+23.);
  grainSeed=a;
+ trail=vec2(0.);
  vec3 p;
  float radius;
  if(style==0){
   vec3 start=vec3(a,b,c)*vec3(24.,13.,24.);
-  vec3 offset=vec3(-time*(1.37+storm*2.2)+sin(time+c*10.)*.42,-time*(.7+a*.9),time*.29);
+  float gale=chapter>=3?smoothstep(.46,.94,storm):0.;
+  vec3 velocity=vec3(-1.37-storm*2.2-gale*(2.+b*3.3),-.7-a*.9,.29);
+  vec3 offset=time*velocity+vec3(sin(time+c*10.)*.42,0.,0.);
   p=eye+mod(start+offset-eye,vec3(24.,13.,24.))-vec3(12.,6.5,12.);
   float d=distance(eye,p);
   color=vec4(.91,.953,1.,(.3+.41*a)*(1.-smoothstep(8.,12.,d))*smoothstep(.36,1.1,d));
-  radius=(.006+.018*b);
+  vec2 across=(viewProjection*vec4(velocity,0.)).xy;
+  trail=gale*across/max(.001,length(across));
+  radius=(.006+.018*b)*(1.+1.04*gale);
  }else if(style==1||style==4){
   float f=fract(b+time*(.09+c*.065));
   float k=style==1?1.:.35;
@@ -506,11 +568,14 @@ export const fleckFragment = `#version 300 es
 precision highp float;
 in vec4 color;
 flat in float grainSeed;
+flat in vec2 trail;
 uniform highp int style;
 uniform sampler2D turbulence;
 out vec4 pixel;
 void main(){
- float a=length(gl_PointCoord-.5);
+ vec2 local=gl_PointCoord-.5;
+ float lateral=dot(local,trail.yx);
+ float a=sqrt(dot(local,local)+5.9*lateral*lateral);
  if(style==1||style==4||style==5||style==2){
    vec2 uv=gl_PointCoord*vec2(.23,.33)+grainSeed;
    float swirl=texture(turbulence,uv).r;
@@ -562,16 +627,17 @@ void main(){
   vec4 color=texture(needles,leaf.xy);
   if(color.a<(branches==2?.29:.437))discard;
   float d=distance(P,eye);
-  float haze=1.-exp(-pow(d*(.00695+storm*.0195),1.61));
-  vec3 mist=mix(vec3(.558,.636,.703),vec3(.735,.78,.84),storm);
+  float haze=snowFog(d,P);
+  vec3 mist=snowTint();
   vec3 needlesRGB=color.rgb*vec3(.925,.94,1.07)*shade*leaf.z;
   needlesRGB+=vec3(.014,.023,.04);
   if(branches==2)needlesRGB*=vec3(.84,.96,1.09);
   float backlight=max(0.,dot(normalize(P-eye),light));
   needlesRGB+=vec3(.19,.106,.047)*pow(backlight,5.)*(.38+.62*shade);
-  if(timber==1){
-    float glow=pow(backlight,7.);
-    mist=mix(vec3(.605,.689,.761),vec3(1.,.818,.618),glow*.83);
+  if(chapter>=2){
+    float glow=pow(backlight,7.)*(1.-storm*.76);
+    float snow=chapter==2?0.:smoothstep(.25,.83,storm);
+    mist=mix(mix(vec3(.605,.689,.761),vec3(1.,.818,.618),glow*.83),mist,snow);
     haze+=glow*.125*smoothstep(1.,25.,d);
     needlesRGB*=vec3(.983,1.022,.951);
     needlesRGB+=vec3(.23,.158,.06)*glow;

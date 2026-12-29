@@ -122,12 +122,45 @@ export const dialogue = {
     start: 73.93,
     duration: 3.748,
   },
+  eli: {
+    speaker: 'Eli',
+    text: 'I rolled the sled. My ankle’s gone. There’s a splint in the locker, past the tower. Can you get me inside?',
+    start: 78.25,
+    duration: 7.19,
+  },
+  rescue: { speaker: 'Eli', text: 'I can walk with this. Thank you.', start: 85.64, duration: 2.42 },
+  ruth: {
+    speaker: 'Ruth',
+    text: 'I’ve got one more dry bag. If that dog can carry it, take it.',
+    start: 88.26,
+    duration: 4.48,
+  },
+  weather: {
+    speaker: 'Ruth',
+    text: 'Wait for the gusts to die down. The pilot needs to see you.',
+    start: 92.94,
+    duration: 4.4,
+  },
+  joRadio: {
+    speaker: 'Jo',
+    text: 'I’ll circle above the saddle. Signal me from the ridge.',
+    start: 97.54,
+    duration: 4.32,
+  },
+  pilot: { speaker: 'Jo', text: 'I see you. I’m coming in.', start: 102.06, duration: 2.46 },
+  light: {
+    speaker: 'Jo',
+    text: 'Bring the dog. There’s room for both of you.',
+    start: 104.72,
+    duration: 3.579,
+  },
 } as const
 
 export type LineId = keyof typeof dialogue
 
 export function caption(key: LineId) {
-  return 'Mara: ' + dialogue[key].text
+  const line = dialogue[key]
+  return ('speaker' in line ? line.speaker : 'Mara') + ': ' + line.text
 }
 
 export const introCues = [

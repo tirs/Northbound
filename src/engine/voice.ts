@@ -48,7 +48,7 @@ export class Narration {
       await this.mixer.loadDialogue(await read())
       this.loaded = true
     } catch (error) {
-      console.warn('Mara’s narration is unavailable. Showing subtitles.', error)
+      console.warn('Dialogue audio is unavailable. Showing subtitles.', error)
     }
   }
 

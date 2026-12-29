@@ -1,3 +1,4 @@
+import { atRefuge } from '../game/campaign'
 import { camp, distance, type Expedition } from '../game/expedition'
 import { packAction, packView } from '../rpg/survival'
 
@@ -36,7 +37,9 @@ export function fieldPack(game: Expedition, body: HTMLElement) {
   const s = game.state
   const r = s.rpg
   const campOpen =
-    (game.stage === 10 && distance(s.mara, camp) < 5) || (game.stage === 16 && game.canReach())
+    atRefuge(s) ||
+    (game.stage === 10 && distance(s.mara, camp) < 5) ||
+    (game.stage === 16 && game.canReach())
   const tabs = node('div', 'pack-tabs')
   tabs.setAttribute('role', 'group')
   tabs.setAttribute('aria-label', 'Field pack pages')
@@ -65,7 +68,7 @@ export function fieldPack(game: Expedition, body: HTMLElement) {
         line.append(
           node('strong', '', item.name),
           node('span', '', 'Qty ' + item.count),
-          node('b', '', mass(item.weight)),
+          node('b', '', item.weight ? mass(item.weight) : 'External'),
         )
         list.append(line)
       }
@@ -104,7 +107,7 @@ export function fieldPack(game: Expedition, body: HTMLElement) {
         ),
       )
     if (section === 'Craft' && !campOpen)
-      contents.append(node('p', '', 'Craft at the lake fire or the cairn above the canyon.'))
+      contents.append(node('p', '', 'Reach a camp, fire or refuge to craft supplies.'))
     const actions = node('div', 'pack-grid pack-actions')
     const addAction = (
       id: string,
@@ -133,7 +136,7 @@ export function fieldPack(game: Expedition, body: HTMLElement) {
       actions.append(button)
     }
     const actionsForPage = () => contents.querySelectorAll<HTMLButtonElement>('[data-action]')
-    const craft = ['splint', 'dry', 'meal', 'wrap']
+    const craft = ['splint', 'dry', 'meal', 'wrap', 'bait', 'snare', 'fuel']
     const choices =
       section === 'Skills'
         ? view.skills

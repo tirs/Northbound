@@ -1,3 +1,4 @@
+import type { Journey } from '../game/journey.ts'
 import { berries } from '../game/river.ts'
 
 const skills = {
@@ -89,6 +90,7 @@ export function initialRpg() {
 
 export type Survival = ReturnType<typeof initialRpg>
 type Player = {
+  journey?: Journey
   rpg: Survival
   stage: number
   warmth: number
@@ -162,11 +164,12 @@ function packGrams(s: Player) {
   let weight = 0
   for (const key of gearNames) weight += gearCount(s, key) * gear[key][1]
   for (const key of supplyNames) weight += s.rpg.pack[key] * supplies[key][1]
-  return weight
+  // The salvaged bundle rides on the sled. Extra kindling stays in Mara's pack.
+  return weight + Math.max(0, (s.journey?.firewood ?? 0) - 1) * supplies.branch[1]
 }
 
 export function withinCapacity(s: Player) {
-  return packGrams(s) <= maxGrams
+  return packGrams(s) <= maxGrams + (s.journey?.pouches ? 1000 : 0)
 }
 
 export function fordSafe(s: Player) {
@@ -388,6 +391,7 @@ function choices(s: Player, atCamp: boolean) {
   const add = (id: string, label: string, detail: string, disabled: string, apply: () => string) =>
     options.push({ id, label, detail, disabled, apply })
   const campOnly = atCamp ? '' : 'At camp only'
+  const reserved = s.journey?.bait && bag.branch === 1 ? 'Last offcut reserved for snare' : ''
   const noFood = bag.ration ? '' : 'No rations'
   const noGauze = bag.gauze ? '' : 'No spare dressings'
   const full = r.hunger < 1 ? 'Already full' : ''
@@ -494,7 +498,7 @@ function choices(s: Player, atCamp: boolean) {
       'splint',
       'Craft a splint',
       'One spruce offcut and one strip of canvas.',
-      campOnly || (!bag.branch ? 'No spruce' : !bag.cloth ? 'No canvas' : ''),
+      campOnly || reserved || (!bag.branch ? 'No spruce' : !bag.cloth ? 'No canvas' : ''),
       () => {
         bag.branch--
         bag.cloth--
@@ -544,6 +548,77 @@ function choices(s: Player, atCamp: boolean) {
     )
   }
 
+  const j = s.journey
+  if (j && s.stage >= 17) {
+    if (j.foodCache)
+      add(
+        'stew',
+        'Eat camp stew',
+        'Warm up and reduce hunger.',
+        full && s.warmth >= 100 ? 'Already warm and full' : '',
+        () => {
+          j.foodCache--
+          r.hunger = limit(r.hunger - 42)
+          s.warmth = limit(s.warmth + 16)
+          return 'Camp stew eaten.'
+        },
+      )
+    if (s.stage <= 34) {
+      add(
+        'bait',
+        'Make bait',
+        'Set aside one portion of berries or a ration for the snare.',
+        campOnly ||
+          (j.snare
+            ? 'Snare already set'
+            : j.bait
+              ? 'Bait ready'
+              : !bag.branch
+                ? 'Needs split spruce'
+                : !bag.berries && !bag.ration
+                  ? 'Needs food'
+                  : ''),
+        () => {
+          if (bag.berries) bag.berries--
+          else bag.ration--
+          j.bait = true
+          return 'Bait packed.'
+        },
+      )
+      add(
+        'snare',
+        'Set a snare',
+        'Use bait and a spruce offcut to collect food overnight.',
+        campOnly ||
+          (j.snare
+            ? 'Already set'
+            : !j.bait
+              ? 'Make bait first'
+              : !bag.branch
+                ? 'Needs split spruce'
+                : ''),
+        () => {
+          bag.branch--
+          j.bait = false
+          j.snare = true
+          return 'Snare set. Check the pack after camp.'
+        },
+      )
+      add(
+        'fuel',
+        'Bundle kindling',
+        'Each extra offcut adds 8 warmth to the summit signal fire.',
+        campOnly ||
+          reserved ||
+          (!bag.branch ? 'Needs split spruce' : j.firewood >= 3 ? 'Bundle full' : ''),
+        () => {
+          bag.branch--
+          j.firewood++
+          return 'Signal fire fuel packed.'
+        },
+      )
+    }
+  }
   const training: Intent[] = skillNames.map((key) => {
     const rank = r.skills[key]
     const [name, detail] = skills[key]
@@ -576,9 +651,21 @@ export function packView(s: Player, atCamp: boolean) {
   for (const key of supplyNames) item(supplies[key], s.rpg.pack[key])
   for (const key of gearNames) item(gear[key], gearCount(s, key))
   const { options, training } = choices(s, atCamp)
+  const j = s.journey
+  if (j && s.stage >= 17) {
+    if (j.battery) item(['Radio battery in transmitter', 0], 1)
+    if (j.pouches) item(['Harness pouches on Kite', 0], 1)
+    if (j.canvas) item(['Salvaged canvas on sled', 0], 1)
+    if (j.bait) item(['Bait', 0], 1)
+    if (j.snare) item(['Snare at camp', 0], 1)
+    if (j.foodCache) item(['Camp stew', 0], j.foodCache)
+    if (j.firewood) item(['Signal fire fuel', 0], 1)
+    if (j.firewood > 1) item(['Extra kindling', supplies.branch[1]], j.firewood - 1)
+    if (j.returning) item(['Eli’s medical splint', 0], 1)
+  }
   return {
     weight: packGrams(s) / 1000,
-    capacity: maxGrams / 1000,
+    capacity: (maxGrams + (s.journey?.pouches ? 1000 : 0)) / 1000,
     items,
     actions: options.map(describe),
     skills: training.map(describe),

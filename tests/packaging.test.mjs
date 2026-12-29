@@ -26,6 +26,7 @@ test('Both builds require, embed and refresh narration and field effects indepen
   const fieldBytes = Buffer.from([0x49, 0x44, 0x33, 0x01, 0xee])
   write('audio/unrelated.mp3', bytes)
   for (const asset of [
+    'engine-licenses.txt',
     'models/kite.glb',
     'images/coat.png',
     'mark.svg',
@@ -50,9 +51,13 @@ test('Both builds require, embed and refresh narration and field effects indepen
     assert.throws(() => run(script), /Missing field effects/)
   }
   write(field, fieldBytes)
+  write('assets/fixture.js')
+  for (const script of ['cache', 'standalone']) assert.throws(() => run(script), /Missing Havok physics/)
+  write('assets/HavokPhysics-test.wasm', bytes)
   run('standalone')
   const html = readFileSync(join(cwd, 'Northbound.html'), 'utf8')
   const assets = JSON.parse(html.match(/window\.NB_PACK=(.+?)<\/script>/)[1])
+  assert.equal(assets['physics/havok.wasm'], 'data:application/wasm;base64,' + bytes.toString('base64'))
   assert.equal(assets[voice], 'data:audio/mpeg;base64,' + bytes.toString('base64'))
   assert.equal(assets[field], 'data:audio/mpeg;base64,' + fieldBytes.toString('base64'))
 

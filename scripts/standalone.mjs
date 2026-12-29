@@ -6,6 +6,7 @@ const mime = {
   glb: 'model/gltf-binary',
   svg: 'image/svg+xml',
   mp3: 'audio/mpeg',
+  wasm: 'application/wasm',
 }
 const data = (f) =>
   'data:' + mime[f.split('.').at(-1)] + ';base64,' + read('dist/' + f).toString('base64')
@@ -20,6 +21,9 @@ for (const d of ['models', 'images', 'audio']) {
 }
 if (!assets['audio/mara.mp3']) throw new Error('Missing Mara narration in the standalone game')
 if (!assets['audio/wild.mp3']) throw new Error('Missing field effects in the standalone game')
+const wasm = readdirSync('dist/assets').find((name) => name.endsWith('.wasm'))
+if (!wasm) throw new Error('Missing Havok physics in the standalone game')
+assets['physics/havok.wasm'] = data('assets/' + wasm)
 const markup = read('dist/index.html', 'utf8')
 const bundle = markup.match(/<script type="module"[^>]*src="(.+?)"><\/script>/)
 const sheet = markup.match(/<link rel="stylesheet"[^>]*href="(.+?)">/)
@@ -29,7 +33,7 @@ const css = read('dist/' + sheet[1], 'utf8').replace(
   (_, f) => 'url(' + data(f) + ')',
 )
 const js = read('dist/' + bundle[1], 'utf8').replace(/<\/script/gi, '<\\/script')
-const licenses = ['gl-matrix-LICENSE.txt', 'fonts/OFL.txt']
+const licenses = ['gl-matrix-LICENSE.txt', 'fonts/OFL.txt', 'engine-licenses.txt']
   .map((f) => read('dist/' + f, 'utf8'))
   .join('\n')
 const compiled = markup

@@ -30,11 +30,9 @@ export async function monitorDialogue(page) {
       const buffer = await decode.apply(this, args)
       if (buffer.duration > 70) {
         if (!loaded.has(this)) {
-          const url = URL.createObjectURL(new Blob([processor], { type: 'text/javascript' }))
-          loaded.set(
-            this,
-            this.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url)),
-          )
+          // An embedded module works on file URLs when the whole context is offline.
+          const url = 'data:text/javascript;base64,' + btoa(processor)
+          loaded.set(this, this.audioWorklet.addModule(url))
         }
         await loaded.get(this)
         tracks.add(buffer)

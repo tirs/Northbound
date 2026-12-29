@@ -182,3 +182,19 @@ test('A stalled audio driver cannot prevent First light', async () => {
   voice.update(7)
   assert.equal(voice.current, undefined)
 })
+
+test('The dialogue track covers the whole cast and captions identify each speaker', async () => {
+  const { voice, clips } = await setup()
+  const cast = { Mara: 24, Eli: 2, Ruth: 2, Jo: 3 }
+  const counts = {}
+  for (const [key, line] of Object.entries(dialogue)) {
+    const speaker = line.speaker || 'Mara'
+    counts[speaker] = (counts[speaker] ?? 0) + 1
+    voice.read(key)
+    assert.equal(voice.subtitle, speaker + ': ' + line.text)
+    assert.equal(clips.at(-1).start, line.start)
+    clips.at(-1).done()
+  }
+  assert.deepEqual(counts, cast)
+  assert.equal(voice.subtitle, '')
+})

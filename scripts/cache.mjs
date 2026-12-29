@@ -6,6 +6,8 @@ const files = readdirSync('dist', { recursive: true, withFileTypes: true })
   .sort()
 if (!files.includes('./audio/mara.mp3')) throw new Error('Missing Mara narration in the game cache')
 if (!files.includes('./audio/wild.mp3')) throw new Error('Missing field effects in the game cache')
+if (!files.some((name) => name.endsWith('.wasm')))
+  throw new Error('Missing Havok physics in the game cache')
 const hash = createHash('sha256')
 for (const f of files) hash.update(f).update(readFileSync('dist/' + f))
 const version = 'northbound-glacier-' + hash.digest('hex').slice(0, 14)
@@ -27,7 +29,9 @@ self.addEventListener('fetch',event=>{
  if(event.request.method!=='GET'||url.origin!==self.location.origin)return
  event.respondWith(caches.open(version).then(async cache=>{
   const asset=event.request.mode==='navigate'?'./index.html':event.request
-  return await cache.match(asset)||fetch(event.request)
+  // This cache contains only the public static build. Module tags may set
+  // Origin differently from install requests on servers using Vary: Origin.
+  return await cache.match(asset,{ignoreVary:true})||fetch(event.request)
  }))
 })
 `

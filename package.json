@@ -1,6 +1,6 @@
 {
   "name": "northbound",
-  "version": "0.6.0",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,10 +10,15 @@
     "preview": "vite preview",
     "test": "node --experimental-strip-types --test --experimental-test-isolation=none tests/*.test.mjs",
     "verify": "node tests/browser.mjs",
+    "verify:offline": "node --experimental-strip-types tests/offline-browser.mjs",
+    "verify:endings": "node --experimental-strip-types tests/alternate-endings.mjs",
+    "verify:campaign": "node --experimental-strip-types tests/campaign-browser.mjs",
     "verify:timberline": "node --experimental-strip-types tests/timber-browser.mjs",
     "standalone": "npm run build && node scripts/standalone.mjs"
   },
   "dependencies": {
+    "@babylonjs/core": "9.40.0",
+    "@babylonjs/havok": "1.3.14",
     "gl-matrix": "3.4.4"
   },
   "devDependencies": {

@@ -210,6 +210,15 @@ interface Instance {
   parts: Part[]
 }
 
+interface Traversal {
+  crouch: number
+  wade: number
+  vault: number
+  climb: number
+  phase: number
+  strain: number
+}
+
 function uniformBindings(gl: WebGL2RenderingContext, program: WebGLProgram) {
   return {
     model: gl.getUniformLocation(program, 'model'),
@@ -486,7 +495,52 @@ export class Model {
     }
   }
 
-  pose(name: string, seconds: number, clock = seconds, focus?: Attention): void {
+  private traverse({ crouch, wade, vault, climb, phase, strain }: Traversal) {
+    const pelvis = this.joints.get('Pelvis')?.local
+    if (!pelvis) return
+    const bend = (joint: string, pitch: number, roll = 0) => {
+      const q = this.joints.get(joint)?.local.rotation
+      if (!q) return
+      quat.rotateX(q, q, pitch)
+      if (roll) quat.rotateZ(q, q, roll)
+    }
+    const drop = 0.247 * crouch + 0.04 * wade + 0.122 * vault + 0.058 * climb
+    const sit = 0.112 * crouch + 0.032 * vault
+    const lean = 0.39 * crouch + 0.094 * wade + 0.39 * vault + 0.193 * climb + 0.18 * strain
+    pelvis.translation[1] -= drop
+    pelvis.translation[2] -= sit
+    bend('Body', lean, 0.074 * strain)
+    bend('Head', 0.38 * strain - 0.78 * lean - 0.23 * climb)
+
+    for (const side of ['.L', '.R']) {
+      const thigh = this.joints.get('Thigh' + side)?.local.rotation
+      const shin = this.joints.get('Shin' + side)?.local.rotation
+      if (!thigh || !shin) continue
+      const lead = side === '.R'
+      const sign = lead ? 1 : -1
+      const swing = (((phase + (lead ? 0 : 0.5)) % 1) - 0.61) / 0.39
+      const lift = wade * 0.147 * Math.sin(Math.PI * Math.max(0, swing)) ** 2
+      const step = lead ? 0.31 * vault + 0.356 * climb : 0
+      const reach = lead ? 0.316 * vault + 0.294 * climb : 0
+      // Re-solve Mara's two-link leg from the authored ankle target so the
+      // supporting boot stays planted as she lowers her center of gravity.
+      const hip = 2 * Math.atan2(thigh[0], thigh[3])
+      const knee = 2 * Math.atan2(shin[0], shin[3])
+      const vertical = 0.407 * Math.cos(hip) + 0.406 * Math.cos(hip + knee) - drop - lift - step
+      const back = 0.407 * Math.sin(hip) + 0.406 * Math.sin(hip + knee) - sit - reach
+      const flex = Math.acos(Math.min(1, Math.hypot(vertical, back) / 0.813))
+      const pitch = Math.atan2(back, vertical) - flex
+      bend('Thigh' + side, pitch - hip)
+      bend('Shin' + side, 2 * flex - knee)
+      bend('Foot' + side, hip + knee - pitch - 2 * flex)
+
+      const arm = (lead ? 1.38 : 2.21) * climb + (lead ? 1.16 : 0.84) * vault
+      bend('UpperArm' + side, -lean - arm - 0.24 * crouch, sign * (0.424 * wade + 0.115 * crouch))
+      bend('Forearm' + side, -0.33 * crouch - 0.32 * climb - 0.11 * wade)
+    }
+  }
+
+  pose(name: string, seconds: number, clock = seconds, focus?: Attention, movement?: Traversal): void {
     const clip = this.clips.get(name)
     if (!clip || !Number.isFinite(seconds)) return
     if (this.active !== clip) {
@@ -500,6 +554,7 @@ export class Model {
     for (const node of this.nodes) node.local.copy(node.rest)
     for (const channel of clip.channels) this.sample(channel, time)
     if (focus) this.attend(focus)
+    if (movement) this.traverse(movement)
     const t = (clock - this.transitionStart) / blendTime
     if (t >= 0 && t < 1) {
       const amount = t * t * (3 - 2 * t)
@@ -508,6 +563,15 @@ export class Model {
       this.transitionStart = -Infinity
     }
     this.updateWorld()
+  }
+
+  attachment(name: string, root: mat4, offset: [number, number, number]) {
+    const node = this.joints.get(name)
+    if (!node) return undefined
+    const position: [number, number, number] = [0, 0, 0]
+    vec3.transformMat4(position, offset, node.world)
+    vec3.transformMat4(position, position, root)
+    return position
   }
 
   draw(program: WebGLProgram, root: mat4, wild = false): void {

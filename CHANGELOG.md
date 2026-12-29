@@ -2,7 +2,17 @@
 
 The first three playable milestones were imported into this repository from local development. The public snapshots include the playable assets and Blender generators. Local editor files are excluded because they can embed machine-specific paths.
 
-## 0.6.0 | Timberline
+## 0.9.0 | Across the Alaska Range
+
+- Added The Cut, White Weather, Relay Station and Last Ridge. All six chapters are playable.
+- Added decisions about a canyon crossing, first aid, a bear, shelter, navigation, a rescue, radio contact, supplies, the final climb, Kite’s harness and the signal to the pilot.
+- Added three ending scenes, separate musical cues and a retry that restores the relay camp checkpoint.
+- Introduced spoken roles for Eli, Ruth and Jo alongside Mara’s existing dialogue. Included all 31 cues in both builds.
+- Added crouching, a trail journal, harness pouches, crafting and checkpoint import and export.
+- Added Babylon.js 9 and Havok collision checks, chapter-specific weather, terrain, wildlife, rope animations, rescue aircraft and conversation shots.
+- Tested both river routes, checkpoint migration, offline play, sound playback and all three endings.
+
+## [0.6.0 | Timberline](https://github.com/tirs/Northbound/commit/17d6eb931533bd4abbcec2b563359c7a58791d1c)
 
 - Replaced Mara’s opening narration with shorter spoken reactions. The game now plays 24 event cues across both chapters, including separate river route lines and checkpoint recovery.
 - Added a playable forest trail from First light to the canyon, with foraging, a spruce bridge, a shallow ford, a wolf encounter and a ridge campsite.

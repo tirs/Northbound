@@ -6,6 +6,10 @@ import * as shader from './shaders'
 import { camera } from './camera'
 import { makeTerrain } from '../world/terrain'
 import { makeForest } from '../world/forest'
+import { makeRange } from '../world/range'
+import { Geometry, blaze, brass, type Vec } from '../world/geometry'
+import { encounterMeshes, encounterPoses } from '../world/encounters'
+import { chapterOf, originZ, pointFor, rangeCenter } from '../game/journey'
 import { riverSurface, timberTerrain, riverZ } from '../world/timber'
 import { wolfLookAt } from '../game/river.ts'
 import { makeWaymarks } from '../world/waymarks'
@@ -122,31 +126,79 @@ class StaticMesh {
     this.count = data.length / 9
     gl.bindVertexArray(null)
   }
-  replace(data: Float32Array) {
+  replace(data: Float32Array, dynamic = false) {
     const gl = this.gl
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW)
+    gl.bufferData(gl.ARRAY_BUFFER, data, dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW)
     this.count = data.length / 9
   }
 
-  draw(p: Program) {
+  draw(p: Program, transform?: mat4) {
+    if (!this.count) return
     p.int('skinned', 0)
     p.int('material', 0)
-    p.mat('model', mat4.create())
+    p.mat('model', transform ?? identity)
     this.gl.uniform4f(p.u('base'), 1, 1, 1, 1)
     p.f('rough', 0.92)
     this.gl.bindVertexArray(this.vao)
     this.gl.drawArrays(this.gl.TRIANGLES, 0, this.count)
   }
 }
+const identity = mat4.create()
+
 function place(pos: Point, yaw = 0, offset = 0, scale = 1) {
   const root = mat4.fromTranslation(mat4.create(), [pos.x, height(pos.x, pos.z) + offset, pos.z])
   mat4.rotateY(root, root, yaw)
   if (scale !== 1) mat4.scale(root, root, [scale, scale, scale])
   return root
 }
+const sunDirections: [number, number, number][] = [
+  [0.788, 0.38, -0.485],
+  [0.335, 0.309, -0.89],
+  [-0.572, 0.631, -0.523],
+  [-0.78, 0.52, -0.349],
+  [-0.886, 0.263, -0.381],
+  [0.267, 0.21, -0.941],
+]
+
+function fireSite(game: Expedition) {
+  if (game.stage === 22) return { x: -1.3, z: -340 }
+  if (game.stage >= 26 && game.stage <= 28) return pointFor(26)
+  if (game.stage >= 39) return { x: -5.6, z: -861 }
+  return camp
+}
+
+function flameLevel(game: Expedition) {
+  if (game.stage < 11) return game.fire
+  if (game.stage === 22 || game.stage === 27 || game.stage === 28) return 1
+  if (game.stage === 40 && game.state.journey.ending !== 'silence')
+    return game.state.journey.signal === 'smoke' ? 1.35 : 0.68
+  return 0
+}
+
 export function weather(game: Expedition) {
   const s = game.state
+  if (game.stage >= 17) {
+    const chapter = chapterOf(game.stage)
+    const progress = clamp((originZ(chapter) - s.mara.z) / 99)
+    const heat = flameLevel(game) * clamp(1 - distance(s.mara, fireSite(game)) / 9)
+    const gust = 0.5 + 0.31 * Math.sin(s.time * 0.49) + 0.19 * Math.cos(s.time * 0.83)
+    if (chapter === 3) return { storm: 0.115 + progress * 0.38, dusk: 0.1 + progress * 0.35, heat }
+    if (chapter === 4) {
+      const storm = 0.79 + 0.19 * gust - heat * 0.23 - 0.15 * clamp((progress - 0.84) / 0.16)
+      return { storm, dusk: 0.102 + 0.14 * progress, heat }
+    }
+    if (chapter === 5)
+      return { storm: 0.43 - progress * 0.24 + 0.12 * gust, dusk: 0.58 + 0.09 * progress, heat }
+    if (s.journey.ending === 'silence') return { storm: 1, dusk: 0.38, heat: 0 }
+    const breaks = clamp((progress - 0.52) / 0.48)
+    const wind = s.journey.window === 'push' ? 0.65 : 0.38
+    return {
+      storm: 0.055 + (wind + 0.087 * gust) * (1 - breaks),
+      dusk: 0.31 * (1 - progress),
+      heat,
+    }
+  }
   if (game.stage >= 11) {
     const ridge = clamp((-s.mara.z - 170) / 28)
     const storm = 0.092 + 0.115 * ridge
@@ -222,10 +274,15 @@ export class Renderer {
   private lens: Program
   private shadow: WebGLFramebuffer
   private shadowSize: number
-  private timber = false
+  private chapter = 1
+  private crouch = 0
+  private poseTime = -Infinity
   private river?: StaticMesh
-  private fruit?: StaticMesh
-  private signs?: StaticMesh
+  private siteDetail?: StaticMesh
+  private landmarks?: StaticMesh
+  private tether?: StaticMesh
+  private encounterSources?: ReturnType<typeof encounterMeshes>
+  private encounterCache = new Map<string, StaticMesh>()
   private wolf?: Model
   private wolfStart?: number
   private retreat?: number
@@ -306,24 +363,65 @@ export class Renderer {
       )
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
   }
-  // Reuse the five large GPU buffers as chapters change. Keep Chapter 1 free
-  // of the river geometry and the extra animation state until the first trek.
-  private switchValley(timber: boolean, low: boolean) {
-    this.timber = timber
-    this.ground.replace(timber ? timberTerrain() : makeTerrain())
-    const forest = makeForest(timber, low)
+  // Refill the same geometry buffers at chapter boundaries. Only the current
+  // landscape and the encounters met so far reside on the graphics device.
+  private switchValley(chapter: number, low: boolean) {
+    this.chapter = chapter
+    const timber = chapter === 2
+    const range = chapter > 2 ? makeRange(chapter, low) : undefined
+    this.ground.replace(range?.ground ?? (timber ? timberTerrain() : makeTerrain()))
+    const forest = range ?? makeForest(timber, low)
     this.forest.replace(forest.solid)
     this.grass.replace(forest.grass)
     this.trees.replace(forest.treeline)
     this.branches.replace(forest.branches)
     this.lastMark = undefined
-    if (timber && !this.river) {
-      this.river = new StaticMesh(this.gl, riverSurface())
-      const { landmarks, fruit } = makeWaymarks()
-      this.signs = new StaticMesh(this.gl, landmarks)
-      this.fruit = new StaticMesh(this.gl, fruit)
-      this.wolf = new Model(this.gl, this.objects.kite)
+    if (timber) {
+      this.river ??= new StaticMesh(this.gl, riverSurface())
+      this.wolf ??= new Model(this.gl, this.objects.kite)
     }
+    if (chapter > 1) {
+      const site = range ?? makeWaymarks()
+      if (this.landmarks) this.landmarks.replace(site.landmarks)
+      else this.landmarks = new StaticMesh(this.gl, site.landmarks)
+      const detail = 'fruit' in site ? site.fruit : site.rescue
+      if (detail) {
+        if (this.siteDetail) this.siteDetail.replace(detail)
+        else this.siteDetail = new StaticMesh(this.gl, detail)
+      }
+    }
+  }
+
+  private encounters(game: Expedition, t: number) {
+    const actors = encounterPoses(game, t)
+    return actors.map(({ key, matrix }) => {
+      let mesh = this.encounterCache.get(key)
+      if (!mesh) {
+        this.encounterSources ??= encounterMeshes()
+        mesh = new StaticMesh(this.gl, this.encounterSources[key])
+        this.encounterCache.set(key, mesh)
+      }
+      return { key, mesh, matrix }
+    })
+  }
+
+  private updateTether(actor: Model, transform: mat4, chapter: number) {
+    const left = actor.attachment('Hand.L', transform, [0, -0.081, 0.014])
+    const right = actor.attachment('Hand.R', transform, [0, -0.081, 0.014])
+    const tie = actor.attachment('Pelvis', transform, [-0.124, 0.055, 0.114])
+    if (!left || !right || !tie) return
+    const z = originZ(chapter) - (chapter === 3 ? 30 : 31.13)
+    const x = rangeCenter(z) - (chapter === 3 ? 1.95 : 2.28)
+    const knot: Vec = [x, height(x, z) + 1.032, z]
+    const rope = new Geometry()
+    const color = chapter === 3 ? brass : blaze
+    rope.line(knot, right, 0.018, color, 0.087)
+    rope.line(right, left, 0.018, color, 0.037, 4)
+    rope.line(left, tie, 0.018, color, 0.147, 6)
+    const mesh = rope.finish()
+    if (this.tether) this.tether.replace(mesh, true)
+    else this.tether = new StaticMesh(this.gl, mesh)
+    return this.tether
   }
 
   private wolfPose(game: Expedition, t: number) {
@@ -374,25 +472,40 @@ export class Renderer {
     return root
   }
 
-  render(game: Expedition, t: number, low = false, quiet = false, viewer?: SceneViewer) {
-    const timber = game.stage >= 11
-    if (timber !== this.timber) this.switchValley(timber, low)
+  render(
+    game: Expedition,
+    t: number,
+    low = false,
+    quiet = false,
+    viewer?: SceneViewer,
+    conversation = false,
+  ) {
+    const chapter = chapterOf(game.stage)
+    if (chapter !== this.chapter) this.switchValley(chapter, low)
     const gl = this.gl,
       w = gl.drawingBufferWidth,
       h = gl.drawingBufferHeight
-    const view = camera(game, w / h, quiet, viewer)
+    const crouching = game.mode === 'play' && game.crouched && !game.interaction
+    const elapsed = t - this.poseTime
+    const blend = elapsed >= 0 ? clamp(elapsed * 8) : 1
+    this.crouch += (Number(crouching) - this.crouch) * blend
+    this.poseTime = t
+    const view = camera(game, w / h, quiet, viewer, this.crouch, conversation)
     const { state: s } = game,
       p = s.mara,
       d = s.dog
-    let { storm, dusk } = weather(game)
+    const { storm, dusk } = weather(game)
+    const hearth = fireSite(game)
+    const flame = flameLevel(game)
     const vp = view.viewProjection
-    const sun: [number, number, number] = timber ? [0.335, 0.309, -0.89] : [0.788, 0.38, -0.485]
+    const sun = sunDirections[chapter - 1]
     const shadowVP = mat4.ortho(mat4.create(), -21, 21, -21, 21, 1, 110)
     const focus = forward(p, s.yaw, 6)
+    const shadowBase = height(p.x, p.z)
     const lightView = mat4.lookAt(
       mat4.create(),
-      [focus.x + sun[0] * 53, 53 * sun[1], focus.z + sun[2] * 53],
-      [focus.x, 0, focus.z],
+      [focus.x + sun[0] * 53, shadowBase + 53 * sun[1], focus.z + sun[2] * 53],
+      [focus.x, shadowBase, focus.z],
       [0, 1, 0],
     )
     mat4.multiply(shadowVP, shadowVP, lightView)
@@ -401,7 +514,7 @@ export class Renderer {
       u.xyz('eye', ...view.eye)
       u.xyz('light', ...sun)
       u.f('time', t)
-      u.int('timber', timber ? 1 : 0)
+      u.int('chapter', chapter)
       u.f('storm', storm)
       u.f('dusk', dusk)
       u.int('mountain', imageUnits.range)
@@ -413,17 +526,39 @@ export class Renderer {
     const walking = game.speed > 0.16 && game.mode === 'play'
     const running = game.speed > 2.38
     const shot = game.mode === 'play' ? game.interaction : null
+    const obstacle = shot && (shot.stage === 18 || shot.stage === 36)
     let facing = s.heading
     if (shot) {
       const ease = clamp(Math.min(shot.elapsed, 2.2 - shot.elapsed) * 3.7)
       facing = shot.from + wrap(bearing(p, shot.pos) - shot.from) * ease
-      actor.pose('Crouch', Math.min(shot.elapsed, 2.195), t)
-    } else
+    }
+    const ending = game.mode === 'ending' ? s.journey.ending : ''
+    const strain = ending === 'coat' || ending === 'silence' ? clamp(game.elapsed / 2.6) : 0
+    const crouch = Math.max(this.crouch, strain * (ending === 'silence' ? 1 : 0.34))
+    if (shot && !obstacle) actor.pose('Crouch', Math.min(shot.elapsed, 2.195), t)
+    else {
+      const action = walking && !obstacle ? (running ? 'Run' : 'Walk') : 'Idle'
+      const wade = chapter === 2 && s.route === 'ford' ? clamp(4.72 - Math.abs(p.z - riverZ)) : 0
+      const step = obstacle ? Math.sin(Math.PI * clamp(shot.elapsed / 2.2)) ** 2 : 0
+      const movement =
+        crouch > 0.001 || wade || step
+          ? {
+              crouch,
+              wade,
+              strain,
+              phase: walking ? game.walkCycle : 0,
+              vault: shot?.stage === 18 ? step : 0,
+              climb: shot?.stage === 36 ? step : 0,
+            }
+          : undefined
       actor.pose(
-        walking ? (running ? 'Run' : 'Walk') : 'Idle',
-        walking ? game.walkCycle * actor.duration(running ? 'Run' : 'Walk') : t,
+        action,
+        action === 'Idle' ? t : game.walkCycle * actor.duration(action),
         t,
+        undefined,
+        movement,
       )
+    }
     const action = game.dogAction
     const sample =
       action === 'Bark'
@@ -432,16 +567,21 @@ export class Renderer {
           ? game.dogCycle * dog.duration(action)
           : t
     dog.pose(action, sample, t, attention(t, action, game, view.eye, viewer))
+    const actorRoot = place(p, Math.PI - facing)
+    const rope = obstacle ? this.updateTether(actor, actorRoot, chapter) : undefined
     const list: [Key, mat4][] = [
-      ['mara', place(p, Math.PI - facing)],
+      ['mara', actorRoot],
       ['kite', place(d, Math.PI - s.dogHeading)],
     ]
     if (distance(p, wreck) < 78) list.push(['wreck', place(wreck, -wreck.yaw, -0.018)])
     const reaching = shot && shot.elapsed < 1.13 ? shot.stage : -1
     if (game.stage < 2 || reaching === 1) list.push(['case', place(cargo, 0.56)])
     if (game.stage < 5 || reaching === 4) list.push(['case', place(medicine, -0.7)])
-    if (!timber && game.stage >= 9 && reaching !== 8) list.push(['shelter', place(tent, -0.23, -0.09)])
-    if (!timber && distance(p, camp) < 75) list.push(['firepit', place(camp, 0, -0.04)])
+    if (chapter === 1 && game.stage >= 9 && reaching !== 8)
+      list.push(['shelter', place(tent, -0.23, -0.09)])
+    if (game.stage >= 26 && game.stage <= 28 && reaching !== 25)
+      list.push(['shelter', place({ x: -5.95, z: -467.3 }, -0.24, -0.08)])
+    if (distance(p, hearth) < 75) list.push(['firepit', place(hearth, 0, -0.04)])
     if (game.stage < 8 || reaching === 7)
       wood.forEach((pos, i) => {
         if (
@@ -453,6 +593,7 @@ export class Renderer {
     if (game.carrying >= 0)
       list.push(['firewood', place(forward(d, s.dogHeading, 0.64), -s.dogHeading, 0.51, 0.46)])
     const wolf = this.wolfPose(game, t)
+    const actors = chapter > 2 ? this.encounters(game, t) : []
     const draw = (prog: Program) => {
       for (const [key, root] of list) this.objects[key].draw(prog.id, root)
       if (wolf) {
@@ -460,10 +601,20 @@ export class Renderer {
         this.wolf!.draw(prog.id, wolf, true)
         prog.int('wild', 0)
       }
-      if (timber) {
+      if (chapter > 1) {
         prog.int('kind', 5)
-        this.signs!.draw(prog)
-        if (game.stage === 11 || reaching === 11) this.fruit!.draw(prog)
+        this.landmarks!.draw(prog)
+        rope?.draw(prog)
+        if (
+          game.stage === 11 ||
+          reaching === 11 ||
+          (game.stage === 40 && s.journey.ending !== 'silence')
+        )
+          this.siteDetail?.draw(prog)
+        if (actors.length) {
+          prog.int('kind', 6)
+          for (const { mesh, matrix } of actors) mesh.draw(prog, matrix)
+        }
         prog.int('kind', 0)
       }
     }
@@ -502,16 +653,31 @@ export class Renderer {
     u.int('iceTex', imageUnits.ice)
     u.f('texel', 1 / this.shadowSize)
     u.xyz('wreckPos', wreck.x, 0, wreck.z)
-    u.xyz('firePos', camp.x, height(camp.x, camp.z) + 0.76, camp.z)
-    u.f('flame', game.fire)
+    u.xyz('firePos', hearth.x, height(hearth.x, hearth.z) + 0.76, hearth.z)
+    u.f('flame', flame)
     gl.uniform4f(u.u('actors'), p.x, p.z, d.x, d.z)
+    if (chapter > 2) {
+      let index = 0
+      for (const { key, matrix } of actors) {
+        const falloff = key.endsWith('Coat')
+          ? 3.15
+          : key === 'bear' || key === 'moose'
+            ? 1.98
+            : key === 'fox'
+              ? 4.69
+              : 0
+        if (falloff) u.xyz(`contacts[${index++}]`, matrix[12], matrix[14], falloff)
+        if (index === 3) break
+      }
+      while (index < 3) u.xyz(`contacts[${index++}]`, 0, 0, 0)
+    }
 
     u.int('faceTex', imageUnits.face)
     u.int('coatTex', imageUnits.coat)
     u.int('maskTex', imageUnits.mask)
     u.int('wearTex', imageUnits.wear)
     const mirror = this.mirror
-    const reflect = !low && mirror.ok && (p.z > -60 || (timber && Math.abs(p.z - riverZ) < 17))
+    const reflect = !low && mirror.ok && (p.z > -60 || (chapter === 2 && Math.abs(p.z - riverZ) < 17))
     if (reflect) {
       // Keep the reflection texture out of the material sampler set while drawing into it.
       gl.bindFramebuffer(gl.FRAMEBUFFER, mirror.frame)
@@ -556,7 +722,7 @@ export class Renderer {
     this.ground.draw(u)
     u.int('kind', 2)
     this.forest.draw(u)
-    if (timber) {
+    if (chapter === 2) {
       u.int('kind', 4)
       this.river!.draw(u)
     }
@@ -617,15 +783,15 @@ export class Renderer {
       this.fx.xyz('source', pos.x, height(pos.x, pos.z) + y, pos.z)
       gl.drawArrays(gl.POINTS, 0, n)
     }
-    if (!timber) dust(1, 65, { x: -2.8, z: -11.7 }, 1.04)
+    if (chapter === 1) dust(1, 65, { x: -2.8, z: -11.7 }, 1.04)
     dust(0, Math.round((low ? 740 : 1520) * (1 + storm * 3)), p, 0)
-    if (!shot) dust(5, 16, forward(p, s.heading, 0.21), 1.52)
+    if (!shot) dust(5, 16, forward(p, s.heading, 0.21), 1.52 - 0.34 * crouch)
     dust(5, 9, forward(d, s.dogHeading, 0.65), 0.71)
-    if (game.fire > 0 && reaching !== 9) {
-      dust(4, 58, camp, 0.56)
+    if (flame > 0 && reaching !== 9) {
+      dust(flame > 1 ? 1 : 4, flame > 1 ? 104 : 58, hearth, 0.56)
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE)
-      dust(2, 125, camp, 0.23)
-      dust(3, 36, camp, 0.31)
+      dust(2, 125, hearth, 0.23)
+      dust(3, 36, hearth, 0.31)
     }
     gl.depthMask(true)
     gl.disable(gl.BLEND)

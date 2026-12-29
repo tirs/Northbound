@@ -41,6 +41,7 @@ try {
   await page.goto('http://127.0.0.1:4174/')
   await page.click('#resumeGame')
   await objective('Forage for food')
+  assert.equal(await page.locator('#scene').getAttribute('data-physics'), 'havok')
   await interact('Gather berries')
   await objective('Find the crossing')
   await cue('forage')

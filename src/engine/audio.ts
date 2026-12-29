@@ -172,7 +172,36 @@ interface Design {
   render: (data: Float32Array) => void
 }
 
+// Sustained low strings with a changing upper voice. Each pair of players
+// drifts slightly apart while the bow swells and releases.
+function coda(bass: number, fifth: number, upper: number, resolve: number, peak: number): Design {
+  return {
+    seconds: 6.4,
+    peak,
+    render(data) {
+      const bow = (note: number, at: number, length: number, level: number) => {
+        const hz = 440 * 2 ** ((note - 69) / 12)
+        const speed = turn * hz
+        write(data, at, length, (t, p) => {
+          const angle = speed * t + 0.055 * Math.sin(t * 28 + note)
+          const blend = Math.sin(angle) + 0.46 * Math.sin(speed * 1.0018 * t)
+          const body = 0.32 * Math.sin(2 * angle) + 0.13 * Math.sin(3 * angle)
+          const envelope = smooth(t / 0.87) * smooth((1 - p) / 0.49)
+          return level * (blend + body) * envelope
+        })
+      }
+      bow(bass, 0, 6.4, 0.83)
+      bow(fifth, 0.22, 5.92, 0.55)
+      bow(upper, 0.53, 2.93, 0.47)
+      bow(resolve, 2.68, 3.7, 0.52)
+    },
+  }
+}
+
 const sounds: Record<Effect, Design> = {
+  light: coda(50, 57, 64, 66, 0.145),
+  coat: coda(43, 50, 60, 59, 0.128),
+  silence: coda(45, 52, 60, 57, 0.092),
   foot: { seconds: 0.396, peak: 0.155, render: footprint },
   collect: { seconds: 0.303, peak: 0.23, render: buckle },
   cold: { seconds: 2.18, peak: 0.27, render: cold },
@@ -310,6 +339,11 @@ export class Soundscape {
   private dialogueVersion = 0
   private activeLine?: ActiveLine
   private pausedLine?: Line
+  private score?: AudioBufferSourceNode
+
+  get scoring() {
+    return !!this.score && !this.muted
+  }
 
   get suspended() {
     const state = this.mix?.context.state
@@ -407,9 +441,10 @@ export class Soundscape {
       source.disconnect()
       envelope.disconnect()
       if (this.activeLine?.source !== source) return
+      const completed = this.activeLine.onEnded
       this.activeLine = undefined
       this.duckScene()
-      onEnded?.()
+      completed?.()
     }
     try {
       source.start(now, startSeconds, duration)
@@ -419,6 +454,7 @@ export class Soundscape {
       return false
     }
     this.stopDialogue()
+    this.score?.stop()
     this.activeLine = { source, envelope, offset: startSeconds, duration, startedAt: now, onEnded }
     this.duckScene()
     return true
@@ -477,6 +513,16 @@ export class Soundscape {
 
   play(effect: Effect): void {
     if (!this.mix || this.paused || this.muted || this.voices.size >= 16) return
+    const ending = effect === 'light' || effect === 'coat' || effect === 'silence'
+    if (ending && this.activeLine) {
+      // Follow natural completion through pauses and any queued dialogue.
+      const next = this.activeLine.onEnded
+      this.activeLine.onEnded = () => {
+        next?.()
+        this.play(effect)
+      }
+      return
+    }
     const { context, scene } = this.mix
     const now = context.currentTime
     const interval = effect === 'foot' ? 0.086 : 0.161
@@ -499,10 +545,15 @@ export class Soundscape {
     }
     const voice = context.createBufferSource()
     voice.buffer = variants[Math.floor(Math.random() * variants.length)]
-    const detune = effect === 'foot' ? 0.138 : effect === 'end' ? 0 : 0.042
+    const detune = effect === 'foot' ? 0.138 : effect === 'end' || ending ? 0 : 0.042
+    if (ending) {
+      this.score?.stop()
+      this.score = voice
+    }
     voice.playbackRate.value = 1 + detune * noise()
     voice.connect(scene)
     voice.onended = () => {
+      if (this.score === voice) this.score = undefined
       voice.disconnect()
       this.voices.delete(voice)
     }
@@ -559,6 +610,7 @@ export class Soundscape {
     wind.stop()
     flames.stop()
     for (const voice of this.voices) voice.stop()
+    this.score = undefined
     this.voices.clear()
     this.buffers.clear()
     this.played.clear()
