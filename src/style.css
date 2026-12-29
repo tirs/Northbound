@@ -890,3 +890,32 @@ h2 {
     display: none;
   }
 }
+#voiceChoice {
+  width: 100%;
+  min-height: 44px;
+  background: #102433;
+  font-size: 16px;
+  padding: 8px;
+  color: var(--paper);
+  border: 1px solid #b6c5da50;
+}
+#voiceVolume {
+  width: 42%;
+  min-width: 48px;
+  accent-color: var(--amber);
+}
+#modal[data-panel='voice'] summary {
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--amber);
+}
+#modal[data-panel='voice'] details b,
+#maraVoice {
+  color: var(--amber);
+}
+#modal[data-panel='voice'] .row b {
+  min-width: 3em;
+}
+#previewVoice:disabled {
+  opacity: 0.55;
+}

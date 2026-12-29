@@ -1,3 +1,4 @@
+import { caption, introCues, type LineId } from './dialogue.ts'
 export type Point = { x: number; z: number }
 export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z)
 export const bearing = (a: Point, b: Point) => Math.atan2(b.x - a.x, a.z - b.z)
@@ -323,6 +324,7 @@ export class Expedition {
   carrying = -1
   scoutPoint: Point | null = null
   goTo: Point | null = null
+  onLine: (key: LineId) => void = () => {}
   onEffect: (e: Effect) => void = () => {}
   onSave: (s: Checkpoint) => void = () => {}
   footprints: (Point & { yaw: number })[] = []
@@ -397,7 +399,11 @@ export class Expedition {
     this.onSave(structuredClone(this.state))
   }
   start(s?: Checkpoint) {
-    Object.assign(this, new Expedition(), { onEffect: this.onEffect, onSave: this.onSave })
+    Object.assign(this, new Expedition(), {
+      onEffect: this.onEffect,
+      onSave: this.onSave,
+      onLine: this.onLine,
+    })
     if (s && valid(s)) {
       this.state = structuredClone(s)
       this.mode = 'play'
@@ -410,6 +416,10 @@ export class Expedition {
     this.mode = 'play'
     this.elapsed = 0
     this.save()
+  }
+  private story(key: LineId) {
+    this.advance(caption(key))
+    this.onLine(key)
   }
   advance(text: string) {
     this.state.stage++
@@ -431,7 +441,7 @@ export class Expedition {
       this.carrying = -1
       this.fetchIndex = -1
       s.command = 'Heel'
-      this.advance('Two bundles. The rocks will shelter us from the wind.')
+      this.story('wood')
     } else {
       this.onEffect('collect')
       this.say('Dry spruce collected. One more bundle.')
@@ -461,39 +471,39 @@ export class Expedition {
         this.onEffect('bark')
         s.trust = Math.min(100, s.trust + 5)
         this.bark = 1
-        this.advance('Mara: Easy, Kite. That cut needs a bandage.')
+        this.story('paw')
         break
       case 1:
-        this.advance('Packed a tarp, a striker and one emergency blanket.')
+        this.story('kit')
         break
       case 2:
-        this.advance('Mara: Radio is dead. Where did the medical pack go?')
+        this.story('radio')
         break
       case 3:
         this.command('Track')
         break
       case 4:
         s.command = 'Heel'
-        this.advance('Gauze and a roll of tape.')
+        this.story('medicine')
         break
       case 5:
         s.trust = Math.min(100, s.trust + 17)
         s.bandaged = true
-        this.advance('Mara: There. Good boy. Let’s get off this ice.')
+        this.story('bandage')
         break
       case 6:
-        this.advance('Mara: Look for dry branches above the snow.')
+        this.story('branches')
         break
       case 7:
         this.collect(this.nearestWood())
         break
       case 8:
-        this.advance('Tarp secured. The wind is picking up.')
+        this.story('tarp')
         break
       case 9:
         s.command = 'Heel'
         this.onEffect('fire')
-        this.advance('Mara: Stay close. We made it.')
+        this.story('fire')
         break
       case 10:
         if (s.warmth < 65) {
@@ -594,6 +604,9 @@ export class Expedition {
     }
     this.elapsed += dt
     if (this.mode === 'intro') {
+      for (const cue of introCues) {
+        if (this.elapsed >= cue.start && this.elapsed - dt < cue.start) this.onLine(cue.key)
+      }
       this.bark -= dt
       if (this.elapsed >= 7.58 && this.elapsed - dt < 7.58) {
         this.bark = 1

@@ -1,14 +1,16 @@
 # Northbound
 
-## Glacial Lake opening, version 0.3.0
+## Glacial Lake opening, version 0.4.0
 
 Mara Voss and her search dog Kite are stranded beside a damaged aircraft. Recover the emergency kit, track the medical pack, treat Kite and get a fire going before the cold wins.
 
 This is the playable opening of Chapter 1. The build ends at First light. The six-chapter campaign, complete progression system and final art and audio passes remain in development planning.
 
+[Release history](CHANGELOG.md) | [Source and issues](https://github.com/tirs/Northbound)
+
 ## Play
 
-Open the separate Northbound-0.3.0.html in a desktop browser with WebGL 2 enabled. It contains the game code, fonts, textures and seven 3D assets. It needs no server. Browser policies can limit the persistence of local-file storage. Use the web build over HTTPS for an installable version and more reliable saves.
+Open the separate Northbound-0.4.0.html in a desktop browser with WebGL 2 enabled. It contains the game code, fonts, textures and seven 3D assets. It needs no server. Browser policies can limit the persistence of local-file storage. Use the web build over HTTPS for an installable version and more reliable saves.
 
 Scene viewer opens on Kite. Move the pointer across his face or tap either side of the screen. His eyes move first, followed by a small turn of his head. Whistle to get his attention. He pricks his ears, pauses his panting and tilts his head. Full body and Close-up switch between the two camera positions.
 
@@ -28,8 +30,23 @@ Choose New game. The introduction lasts 17 seconds. Use the action button to che
 | Skip introduction | Space | Skip |
 | Clean view | H | |
 | Toggle sound | M | Settings |
+| Replay the latest line | V | |
 
 Kite can heel, scout, track, fetch, stay, guard or offer comfort. Track locates the medical supplies. Fetch becomes useful at the treeline. The fire warms Mara while she stays nearby. The closer the storm gets, the less visibility she has. The amber, white and blue meters show warmth, stamina and trust. Progress saves after objectives. A new game replaces the previous checkpoint when the introduction ends.
+
+## Spoken dialogue
+
+Mara has eleven story cues, including two in the opening sequence. The sound mix lowers wind, fire and movement while she speaks. To listen immediately, open **Scene viewer**, choose **Mara**, then **Hear Mara**. Press **V** during play to repeat the last line. Pausing, muting or skipping stops speech.
+
+Under **Settings**, open **Mara’s voice** to choose and preview an English voice, set the reading speed or adjust the voice volume independently. Automatic selection favors installed natural and enhanced English voices. The available voices, pronunciation and timbre depend on the browser and device. This build includes no fixed studio performance. It only selects voices the browser identifies as local. If an English voice is unavailable, the game keeps dialogue visible.
+
+### Using actor recordings
+
+Select **Load actor recordings** to use local audio for some or all lines. File names and their exact text are listed in the voice settings and in [dialogue.ts](src/game/dialogue.ts). For instance, use `shelter.wav` for “We need shelter before dark.” Test this cue with **Hear Mara**. The settings preview always auditions the device voice.
+
+- Select the files together. Each selection replaces the current set for this session only.
+- Use a browser-decodable WAV, MP3, OGG or M4A file. Keep each line under 12 seconds and at most 8 MB. The player stops a recording after 12 seconds.
+- Missing takes use the selected device voice. A decoding problem leaves captions visible. The game does not upload recordings or save them to checkpoints.
 
 ## Development
 
@@ -66,7 +83,7 @@ npm run verify
 - Mara has a fitted face mesh, a skin texture with animated blinks, hair locks, a lined hood and equipment. Kite has a 32-bone rig with separate eyeballs, lids, jaw, tongue and tongue tip. The shader places a moving iris on each globe and blends the facial markings into the coat. The fur tufts follow the skin. The wreck contains a radial engine, visible cabin, shattered glazing, distorted panels and a displaced wing. The equipment, fur and cloth use authored animation and fixed attachments.
 - Kite blends a 14-second idle, two gaits, barking and scent tracking with procedural gaze and his response to a whistle. The legs advance according to the distance traveled. The eyelids and head track elapsed time independently of running speed. The model files contain the base animations. The game adds the gaze and whistle response at runtime in src/game/attention.ts and src/engine/model.ts.
 - The camera has four opening shots, depth-based focus in both portraits and shorter views during interactions. Lighting includes a shadow map, directional sunlight, fog, simulated dusk, firelight, falling snow, smoke and breath. Adaptive resolution is the default. Full HD targets a 1920-pixel long edge and Ultra HD targets 3840. Performance depends on the hardware.
-- Sound uses a live Web Audio mix of synthesized wind, footsteps, ice, fire and companion sounds. Dialogue appears as captions. Recorded voices, lip sync, facial performance capture, strand-based fur simulation and a finished score are outside this build.
+- Sound uses a live Web Audio mix of synthesized wind, footsteps, ice, fire and companion sounds. Spoken captions and imported recordings share the scene mixer’s background attenuation. Lip sync, facial performance capture, strand-based fur simulation and a finished score remain outside this build.
 - Saved data uses IndexedDB with a local storage fallback. When both are unavailable, Continue lasts until the tab closes. No account or remote service is required.
 
 ## Project map
@@ -84,7 +101,7 @@ npm run verify
 
 ## Rebuilding the models
 
-The Blender 5.3 generators recreate the editable scenes locally. These commands regenerate the corresponding GLBs and can overwrite the generated blend files. Keep edits to the blend files under version control before regeneration.
+The Blender 5.3 generators recreate the editable scenes locally. The public repository includes the source scripts, textures and playable GLBs. Make a backup of any changes to your local scenes before regeneration.
 
 ```sh
 blender -b --factory-startup --python assets/blender/mara.py
@@ -97,9 +114,9 @@ Each glTF model faces positive Z with Y up. Use embedded geometry, normals and v
 
 ## Verification and limitations
 
-The production build and 27 Node tests passed. Two simulated 52-action playthroughs reached First light in the bundled export at 800 by 450 and 844 by 390. These used a simulated DOM, software Mesa rendering and accelerated travel with intermediate draws skipped. The simulation tested the five viewer subjects, rotation, zoom, whistle, camera framing, objective sequence, controls and checkpoint flow without external requests. It does not measure frame rate, browser layout or physical touch accuracy.
+The production build and 45 Node tests passed. Two simulated playthroughs reached First light in the bundled export at 800 by 450 and 844 by 390. These used a simulated DOM, software Mesa rendering and accelerated travel with intermediate draws skipped. The simulation tested the five viewer subjects, rotation, zoom, whistle, camera framing, objective sequence, controls and checkpoint flow without external requests. The desktop simulation dispatched all eleven cues to a mock speech service. The touch simulation had no speech service. These tests verify event sequencing and fallback behavior. They cannot assess the sound of a particular device voice, frame rate, browser layout or physical touch accuracy.
 
-The 14-second Kite clip uses scripted pointer movement and camera angles in the game renderer at 1920 by 1080 and 24 fps. The whistle occurs at 10.5 seconds. It uses the in-game sound generators in an offline mix. Rendering time for each frame was unrestricted. Frame rate on a device depends on the graphics hardware. Fur is modeled in tufts, and the tongue, muzzle and eyes can still look stylized in a close-up.
+Fur is modeled in tufts, and the tongue, muzzle and eyes can still look stylized in a close-up.
 
 Chromium could not launch in the build sandbox, and the connected browser blocked local-file navigation. Browser smoke tests, the native image download dialog, actual Web Audio playback, offline installation and physical phone and tablet performance remain unverified. Trees near camp and small decorative objects have simplified or absent collision. The close interaction camera may intersect scenery at unusual approach angles.
 

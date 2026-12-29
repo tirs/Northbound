@@ -239,9 +239,15 @@ function embers(context: AudioContext) {
   return buffer
 }
 
-function graph(context: AudioContext) {
+function graph(context: AudioContext, voiceVolume: number) {
   const master = context.createGain()
   master.gain.value = 0
+  const scene = context.createGain()
+  scene.gain.value = 1
+  const dialogue = context.createGain()
+  dialogue.gain.value = voiceVolume
+  scene.connect(master)
+  dialogue.connect(master)
   const limiter = context.createDynamicsCompressor()
   limiter.threshold.value = -11
   limiter.knee.value = 6
@@ -259,7 +265,7 @@ function graph(context: AudioContext) {
     filter.Q.value = q
     const level = context.createGain()
     level.gain.value = 0
-    wind.connect(filter).connect(level).connect(master)
+    wind.connect(filter).connect(level).connect(scene)
     return { hz: filter.frequency, gain: level.gain }
   }
   const rumble = layer('lowpass', -3)
@@ -272,9 +278,20 @@ function graph(context: AudioContext) {
   flames.loop = true
   const fire = context.createGain()
   fire.gain.value = 0
-  flames.connect(fire).connect(master)
+  flames.connect(fire).connect(scene)
   flames.start()
-  return { context, master, wind, flames, rumble, gust, howl, fire: fire.gain }
+  return { context, master, scene, dialogue, wind, flames, rumble, gust, howl, fire: fire.gain }
+}
+
+interface Line {
+  offset: number
+  duration: number
+}
+
+interface ActiveLine extends Line {
+  source: AudioBufferSourceNode
+  envelope: GainNode
+  startedAt: number
 }
 
 export class Soundscape {
@@ -285,6 +302,12 @@ export class Soundscape {
   private readonly buffers = new Map<Effect, AudioBuffer[]>()
   private readonly voices = new Set<AudioBufferSourceNode>()
   private readonly played = new Map<Effect, number>()
+  private voiceVolume = 1
+  private dialogueBuffer?: AudioBuffer
+  private dialogueVersion = 0
+  private activeLine?: ActiveLine
+  private pausedLine?: Line
+  private externalSpeech = false
 
   /** Call from a trusted pointer or key event. Subsequent gestures can resume suspended tabs. */
   unlock(): void {
@@ -293,8 +316,9 @@ export class Soundscape {
       let context: AudioContext | undefined
       try {
         context = new AudioContext({ latencyHint: 'interactive' })
-        this.mix = graph(context)
+        this.mix = graph(context, this.voiceVolume)
         this.refreshVolume()
+        this.duckScene()
       } catch {
         void context?.close().catch(() => undefined)
         return
@@ -317,9 +341,89 @@ export class Soundscape {
     master.gain.setTargetAtTime(gain, context.currentTime, gain ? 0.09 : 0.016)
   }
 
+  /** Decode a single local recording. Skip late results after a reload or teardown. */
+  async loadDialogue(data: ArrayBuffer): Promise<void> {
+    if (!this.mix || this.mix.context.state === 'closed') throw new Error('Audio context unavailable')
+    const { context } = this.mix
+    const version = ++this.dialogueVersion
+    let buffer: AudioBuffer
+    try {
+      buffer = await context.decodeAudioData(data.slice(0))
+    } catch (error) {
+      if (version === this.dialogueVersion) throw error
+      return
+    }
+    if (version !== this.dialogueVersion) return
+    this.stopDialogue()
+    this.dialogueBuffer = buffer
+  }
+
+  setVoiceVolume(level: number): void {
+    if (!Number.isFinite(level)) return
+    this.voiceVolume = unit(level)
+    if (!this.mix) return
+    const { context, dialogue } = this.mix
+    dialogue.gain.setTargetAtTime(this.voiceVolume, context.currentTime, 0.016)
+    this.duckScene()
+  }
+
+  /** Allow spoken captions rendered outside this audio graph to duck the scene. */
+  setSpeaking(active: boolean): void {
+    if (this.externalSpeech === active) return
+    this.externalSpeech = active
+    this.duckScene()
+  }
+
+  private duckScene(): void {
+    if (!this.mix) return
+    const { scene, context } = this.mix
+    const gain = this.activeLine || this.externalSpeech ? 1 - 0.56 * this.voiceVolume : 1
+    scene.gain.setTargetAtTime(gain, context.currentTime, gain < 1 ? 0.022 : 0.15)
+  }
+
+  speak(startSeconds: number, durationSeconds: number): void {
+    if (!this.mix || !this.dialogueBuffer || this.paused || this.muted || !this.voiceVolume) return
+    if (!Number.isFinite(startSeconds) || startSeconds < 0 || !Number.isFinite(durationSeconds)) return
+    const duration = Math.min(durationSeconds, this.dialogueBuffer.duration - startSeconds)
+    if (duration <= 0) return
+    this.stopDialogue()
+    const { context, dialogue } = this.mix
+    const now = context.currentTime
+    const source = context.createBufferSource()
+    const envelope = context.createGain()
+    source.buffer = this.dialogueBuffer
+    source.connect(envelope).connect(dialogue)
+    // Smooth both edges of each sprite region, including a resume in mid-word.
+    envelope.gain.value = 0
+    const edge = Math.min(0.012, duration / 3)
+    envelope.gain.setTargetAtTime(1, now, edge / 4)
+    envelope.gain.setTargetAtTime(0, now + duration - edge, edge / 4)
+    source.onended = () => {
+      source.disconnect()
+      envelope.disconnect()
+      if (this.activeLine?.source !== source) return
+      this.activeLine = undefined
+      this.duckScene()
+    }
+    this.activeLine = { source, envelope, offset: startSeconds, duration, startedAt: now }
+    this.duckScene()
+    source.start(now, startSeconds, duration)
+  }
+
+  stopDialogue(): void {
+    this.pausedLine = undefined
+    if (!this.mix || !this.activeLine) return
+    const { source, envelope } = this.activeLine
+    this.activeLine = undefined
+    const now = this.mix.context.currentTime
+    envelope.gain.setTargetAtTime(0, now, 0.002)
+    source.stop(now + 0.012)
+    this.duckScene()
+  }
+
   play(effect: Effect): void {
     if (!this.mix || this.paused || this.muted || this.voices.size >= 16) return
-    const { context, master } = this.mix
+    const { context, scene } = this.mix
     const now = context.currentTime
     const interval = effect === 'foot' ? 0.086 : 0.161
     if (now - (this.played.get(effect) ?? -Infinity) < interval) return
@@ -334,7 +438,7 @@ export class Soundscape {
     voice.buffer = variants[Math.floor(Math.random() * variants.length)]
     const detune = effect === 'foot' ? 0.138 : effect === 'end' ? 0 : 0.042
     voice.playbackRate.value = 1 + detune * noise()
-    voice.connect(master)
+    voice.connect(scene)
     voice.onended = () => {
       voice.disconnect()
       this.voices.delete(voice)
@@ -346,6 +450,17 @@ export class Soundscape {
   update(time: number, storm: number, fire: number, paused: boolean): void {
     if (paused !== this.paused) {
       this.paused = paused
+      if (paused && this.activeLine && this.mix) {
+        const { offset, duration, startedAt } = this.activeLine
+        const elapsed = this.mix.context.currentTime - startedAt
+        this.stopDialogue()
+        if (elapsed < duration)
+          this.pausedLine = { offset: offset + elapsed, duration: duration - elapsed }
+      } else if (!paused && this.pausedLine) {
+        const { offset, duration } = this.pausedLine
+        this.pausedLine = undefined
+        this.speak(offset, duration)
+      }
       this.refreshVolume()
     }
     if (!this.mix || this.paused || this.muted) return
@@ -367,7 +482,11 @@ export class Soundscape {
   }
 
   dispose(): void {
+    this.externalSpeech = false
     if (!this.mix) return
+    this.dialogueVersion++
+    this.stopDialogue()
+    this.dialogueBuffer = undefined
     const { context, wind, flames } = this.mix
     wind.stop()
     flames.stop()
