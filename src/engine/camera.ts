@@ -1,4 +1,3 @@
-import { caption as captionFor, introCues } from '../game/dialogue'
 import type { SceneViewer } from '../game/viewer'
 import { mat4 } from 'gl-matrix'
 import {
@@ -49,8 +48,6 @@ export function camera(game: Expedition, aspect: number, quiet = false, viewer?:
       aim = blend([0.2, 1.22, -1.8], [0.48, 1.4, -1.2], u)
       fov = mix(0.73, 0.87, u)
     }
-    const cue = introCues.find(({ start, end }) => t >= start && t < end)
-    if (cue) caption = captionFor(cue.key)
     if (t >= 6 && t < 13.6)
       focusDistance =
         t < 10

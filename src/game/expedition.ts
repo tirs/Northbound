@@ -1,4 +1,4 @@
-import { caption, introCues, type LineId } from './dialogue.ts'
+import { introCues, type LineId } from './dialogue.ts'
 export type Point = { x: number; z: number }
 export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z)
 export const bearing = (a: Point, b: Point) => Math.atan2(b.x - a.x, a.z - b.z)
@@ -298,6 +298,7 @@ export class Expedition {
   private winded = false
   private path = new Route()
   private dogPath = new Route()
+  private returning = false
   state = initial()
   mode: Mode = 'intro'
   elapsed = 0
@@ -408,6 +409,7 @@ export class Expedition {
       this.state = structuredClone(s)
       this.mode = 'play'
       this.fire = this.isLit ? 1 : 0
+      this.returning = true
       if (['Fetch', 'Scout', 'Track'].includes(s.command))
         this.state.command = s.stage === 4 ? 'Track' : 'Heel'
     }
@@ -418,7 +420,8 @@ export class Expedition {
     this.save()
   }
   private story(key: LineId) {
-    this.advance(caption(key))
+    this.returning = false
+    this.advance('')
     this.onLine(key)
   }
   advance(text: string) {
@@ -445,6 +448,7 @@ export class Expedition {
     } else {
       this.onEffect('collect')
       this.say('Dry spruce collected. One more bundle.')
+      this.onLine('kindling')
       this.save()
     }
   }
@@ -513,6 +517,7 @@ export class Expedition {
         this.mode = 'ending'
         this.elapsed = 0
         this.onEffect('end')
+        this.onLine('dawn')
         this.save()
         break
     }
@@ -547,6 +552,7 @@ export class Expedition {
     if (cmd === 'Track' && s.stage === 3) {
       s.command = 'Track'
       this.advance('Kite has the scent. Follow him across the lake.')
+      this.onLine('track')
       return
     }
     if (cmd === 'Fetch') {
@@ -608,7 +614,7 @@ export class Expedition {
         if (this.elapsed >= cue.start && this.elapsed - dt < cue.start) this.onLine(cue.key)
       }
       this.bark -= dt
-      if (this.elapsed >= 7.58 && this.elapsed - dt < 7.58) {
+      if (this.elapsed >= 9.42 && this.elapsed - dt < 9.42) {
         this.bark = 1
         this.onEffect('bark')
       }
@@ -616,6 +622,11 @@ export class Expedition {
       return
     }
     if (this.mode !== 'play') return
+    // Let the first frame compile the shaders before playing the checkpoint line.
+    if (this.returning) {
+      this.returning = false
+      this.onLine('return')
+    }
     const s = this.state,
       p = s.mara,
       d = s.dog

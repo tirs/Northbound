@@ -1,133 +1,47 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { CaptionReader, englishVoices } from '../src/engine/voice.ts'
-import { caption, dialogue, introCues } from '../src/game/dialogue.ts'
+import { Narration } from '../src/engine/voice.ts'
+import { caption, dialogue, introCues, voiceTrack } from '../src/game/dialogue.ts'
 import { Expedition } from '../src/game/expedition.ts'
 
-function voice(name, lang = 'en-US', localService = true) {
-  return { name, lang, localService, voiceURI: name, default: false }
-}
-
-function setup(t, voices = [voice('Samantha')]) {
-  const speech = {
-    voices,
-    lines: [],
-    cancellations: 0,
-    getVoices() {
-      return this.voices
-    },
-    speak(line) {
-      this.lines.push(line)
-    },
-    cancel() {
-      this.cancellations++
-    },
-  }
+async function setup() {
+  const clips = []
   const mixer = {
-    speaking: false,
-    recordings: [],
-    setVoiceVolume(value) {
-      this.volume = value
+    loads: 0,
+    setVoiceVolume(volume) {
+      this.volume = volume
     },
-    setSpeaking(value) {
-      this.speaking = value
+    async loadDialogue() {
+      this.loads++
     },
     stopDialogue() {
-      this.active = false
+      this.canceled = true
     },
-    async loadDialogue(data) {
-      this.recordings.push(data)
-    },
-    speak(start, duration) {
-      this.active = true
-      this.range = [start, duration]
+    speak(start, duration, done) {
+      clips.push({ start, duration, done })
+      this.canceled = false
+      return true
     },
   }
-  const reader = new CaptionReader(mixer, speech, (text) => ({ text }))
-  t.after(() => reader.stop())
-  return { reader, mixer, speech }
+  const voice = new Narration(mixer)
+  await voice.load(async () => new ArrayBuffer(1))
+  return { voice, clips, mixer }
 }
 
-test('Mara uses an installed English voice and respects a local selection', async (t) => {
-  const compact = voice('Samantha Compact')
-  const preferred = voice('Ava Enhanced')
-  const alternate = voice('Emma', 'en_CA')
-  const remote = voice('Jenny Natural', 'en-US', false)
-  const available = [compact, remote, alternate, voice('Ava', 'fr-CA'), preferred]
-  assert.deepEqual(englishVoices(available), [preferred, alternate, compact])
-  const { reader, speech } = setup(t, available)
-  reader.voiceURI = remote.voiceURI
-  assert.equal(reader.selected, preferred)
-  reader.voiceURI = alternate.voiceURI
-  reader.volume = 0.72
-  reader.rate = 1.03
-  await reader.read('call')
-  const line = speech.lines[0]
-  assert.equal(line.voice, alternate)
-  assert.equal(line.lang, alternate.lang)
-  assert.equal(line.volume, 0.72)
-  assert.equal(line.rate, 1.03)
-  assert.equal(line.text, dialogue.call)
-  assert.equal(caption('call'), 'Mara: ' + line.text)
-})
-
-test('Cancelled speech cannot duck the mix or end the next line through stale callbacks', async (t) => {
-  const { reader, mixer, speech } = setup(t)
-  await reader.read('paw')
-  const old = speech.lines[0]
-  old.onstart()
-  await reader.read('kit')
-  assert.equal(speech.cancellations, 1)
-  old.onstart()
-  assert.equal(mixer.speaking, false)
-  const current = speech.lines[1]
-  current.onstart()
-  old.onerror()
-  old.onend()
-  assert.equal(reader.state, 'speaking')
-  assert.equal(mixer.speaking, true)
-  current.onend()
-  assert.equal(reader.state, 'ready')
-  assert.equal(mixer.speaking, false)
-  reader.stop()
-  assert.equal(speech.cancellations, 1)
-})
-
-test('Late voice discovery reads only the pending cue once and expires stale cues', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const { reader, speech } = setup(t, [])
-  await reader.read('call')
-  assert.equal(reader.state, 'unavailable')
-  t.mock.timers.tick(400)
-  await reader.read('shelter')
-  t.mock.timers.tick(730)
-  speech.voices = [voice('Samantha')]
-  reader.voicesChanged()
-  reader.voicesChanged()
-  assert.deepEqual(
-    speech.lines.map((line) => line.text),
-    [dialogue.shelter],
-  )
-  speech.lines[0].onend()
-  speech.voices = []
-  await reader.read('radio')
-  t.mock.timers.tick(1200)
-  speech.voices = [voice('Samantha')]
-  reader.voicesChanged()
-  assert.equal(speech.lines.length, 1)
-})
-
-test('A stalled device is cancelled and releases the scene mix', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const { reader, mixer, speech } = setup(t)
-  await reader.read('tarp')
-  speech.lines[0].onstart()
-  t.mock.timers.tick(12001)
-  assert.equal(speech.cancellations, 1)
-  assert.equal(mixer.speaking, false)
-  assert.equal(reader.state, 'failed')
-  speech.lines[0].onend()
-  assert.equal(reader.state, 'failed')
+test('The game ships one audio track with a separate region for each subtitle', () => {
+  const bytes = readFileSync(new URL('../public/' + voiceTrack, import.meta.url))
+  assert.ok(bytes.length > 500000)
+  assert.equal(bytes.subarray(0, 3).toString(), 'ID3')
+  let previous = 0
+  for (const { start, duration, text } of Object.values(dialogue)) {
+    assert.ok(start > previous)
+    assert.ok(duration > 0 && text.length > 0)
+    previous = start + duration
+  }
+  for (const [i, cue] of introCues.entries()) {
+    assert.ok(cue.start + dialogue[cue.key].duration <= (introCues[i + 1]?.start ?? 17))
+  }
 })
 
 test('Intro cues fire once per crossing, skip cleanly, and reset on a new game', () => {
@@ -138,7 +52,7 @@ test('Intro cues fire once per crossing, skip cleanly, and reset on a new game',
     game.start()
     lines.length = 0
     for (let frame = 0; frame < Math.ceil(16 / dt); frame++) game.update(dt)
-    assert.deepEqual(lines, ['call', 'shelter'])
+    assert.deepEqual(lines, ['lake', 'kite', 'memory'])
   }
   game.start()
   lines.length = 0
@@ -147,138 +61,124 @@ test('Intro cues fire once per crossing, skip cleanly, and reset on a new game',
   game.update(0.02)
   game.play()
   game.update(7)
-  assert.deepEqual(lines, ['call'])
+  assert.deepEqual(lines, ['lake'])
 })
 
-test('Resuming a saved expedition preserves the dialogue hook without repeating the intro', () => {
+test('A checkpoint gets its own narration without repeating the flight', () => {
   const game = new Expedition()
   const events = []
   game.onLine = (key) => events.push(key)
   game.play()
   game.start(structuredClone(game.state))
-  game.update(16)
+  game.update(0)
   assert.deepEqual(events, [])
+  game.update(16)
   game.interact()
-  assert.deepEqual(events, ['paw'])
-  assert.equal(game.tip, caption('paw'))
+  assert.deepEqual(events, ['return', 'paw'])
 })
 
-test('Preview leaves the previous story line available for replay', async (t) => {
-  const { reader, speech } = setup(t)
-  await reader.replay()
-  await reader.read('medicine')
-  await reader.read('call', true)
-  await reader.replay()
-  assert.deepEqual(
-    speech.lines.map((line) => line.text),
-    [dialogue.shelter, dialogue.medicine, dialogue.call, dialogue.medicine],
-  )
+test('No device speech is needed and repeated starts reuse the decoded track', async () => {
+  const { voice, mixer, clips } = await setup()
+  await voice.load(() => assert.fail('Second read'))
+  assert.equal(mixer.loads, 1)
+  assert.equal(voice.available, true)
+  voice.read('lake')
+  assert.equal(voice.subtitle, caption('lake'))
+  assert.equal(clips[0].start, dialogue.lake.start)
+  assert.equal(clips[0].duration, dialogue.lake.duration)
+  clips[0].done()
+  assert.equal(voice.subtitle, '')
 })
 
-test('Mute and zero volume stop speech and suppress both playback routes', async (t) => {
-  const { reader, mixer, speech } = setup(t)
-  reader.setRecordings([new File(['bytes'], 'paw.wav')])
-  await reader.read('call')
-  speech.lines[0].onstart()
-  reader.mute(true)
-  assert.equal(speech.cancellations, 1)
-  assert.equal(mixer.speaking, false)
-  await reader.read('shelter')
-  await reader.read('paw')
-  assert.equal(mixer.recordings.length, 0)
-  reader.mute(false)
-  await reader.replay()
-  assert.equal(mixer.active, true)
-  reader.volume = -1
-  assert.equal(mixer.volume, 0)
-  assert.equal(mixer.active, false)
-  await reader.read('paw')
-  await reader.read('radio')
-  assert.equal(speech.lines.length, 1)
-  assert.equal(mixer.recordings.length, 1)
-  reader.volume = 2
-  assert.equal(mixer.volume, 1)
-  await reader.replay()
-  assert.equal(speech.lines[1].text, dialogue.radio)
-})
-
-test('A matching actor file replaces just its line and invalid imports preserve the pack', async (t) => {
-  const { reader, mixer, speech } = setup(t)
-  const bytes = Uint8Array.of(1, 2, 3)
-  assert.ok(reader.setRecordings([new File([bytes], 'FIRE.WAV'), new File(['x'], 'kit.mp3')]))
-  assert.equal(
-    reader.setRecordings([
-      new File([], 'paw.ogg'),
-      new File(['x'], 'other.wav'),
-      new File(['x'], 'call.txt'),
-      { name: 'kit.m4a', size: 8 * 1024 * 1024 + 1 },
-    ]),
-    false,
-  )
-  assert.equal(reader.recordings, 2)
-  await reader.read('fire')
-  assert.deepEqual(new Uint8Array(mixer.recordings[0]), bytes)
-  assert.deepEqual(mixer.range, [0, 12])
-  assert.equal(speech.lines.length, 0)
-  await reader.read('radio')
-  assert.equal(mixer.active, false)
-  assert.equal(speech.lines[0].text, dialogue.radio)
-  assert.ok(reader.setRecordings([]))
-  await reader.read('fire')
-  assert.equal(speech.lines[1].text, dialogue.fire)
-})
-
-test('Actor recordings work even when the device has no speech API', async (t) => {
-  const { mixer } = setup(t)
-  const reader = new CaptionReader(mixer)
-  t.after(() => reader.stop())
-  await reader.read('bandage')
-  assert.equal(reader.state, 'unavailable')
-  assert.deepEqual(reader.voices, [])
-  reader.setRecordings([new File(['bytes'], 'bandage.ogg')])
-  await reader.replay()
-  assert.equal(mixer.active, true)
-  reader.stop()
-  assert.equal(mixer.active, false)
-})
-
-test('Stopping while reading a file or decoding it never starts delayed playback', async (t) => {
-  const { reader, mixer } = setup(t)
-  const pending = Promise.withResolvers()
-  reader.setRecordings([{ name: 'paw.wav', size: 4, arrayBuffer: () => pending.promise }])
-  const first = reader.read('paw')
-  reader.stop()
-  pending.resolve(new ArrayBuffer(4))
-  await first
-  assert.equal(mixer.recordings.length, 0)
-  const loading = Promise.withResolvers()
-  const decode = Promise.withResolvers()
-  mixer.loadDialogue = () => {
-    loading.resolve()
-    return decode.promise
+test('Fast interactions play in sequence and subtitles follow the audio', async () => {
+  const { voice, clips } = await setup()
+  for (const id of ['radio', 'track', 'medicine']) voice.read(id)
+  assert.equal(clips.length, 1)
+  for (const [i, id] of ['radio', 'track', 'medicine'].entries()) {
+    assert.equal(voice.subtitle, caption(id))
+    assert.equal(clips[i].start, dialogue[id].start)
+    assert.equal(clips[i].duration, dialogue[id].duration)
+    clips[i].done()
   }
-  const second = reader.read('paw')
-  await loading.promise
-  reader.stop()
-  decode.resolve()
-  await second
-  assert.equal(mixer.active, false)
-  assert.equal(reader.state, 'ready')
+  assert.equal(voice.current, undefined)
 })
 
-test('Delayed preview leaves the last story cue available for replay', async (t) => {
-  const { reader, speech } = setup(t)
-  await reader.read('fire')
-  speech.voices = []
-  await reader.read('shelter', true)
-  speech.voices = [voice('Samantha')]
-  reader.voicesChanged()
-  await reader.replay()
+test('Replay preserves upcoming lines and ignores stale completion events', async () => {
+  const { voice, clips } = await setup()
+  voice.read('wood')
+  voice.read('tarp')
+  voice.replay()
+  clips[0].done()
+  assert.equal(voice.current, 'wood')
+  clips[1].done()
+  assert.equal(voice.current, 'tarp')
   assert.deepEqual(
-    speech.lines.map((l) => l.text),
-    [dialogue.fire, dialogue.shelter, dialogue.fire],
+    clips.map((c) => c.start),
+    [dialogue.wood.start, dialogue.wood.start, dialogue.tarp.start],
   )
-  reader.restart()
-  await reader.replay()
-  assert.equal(speech.lines.at(-1).text, dialogue.shelter)
+})
+
+test('Skipping and restarting cancel active audio and clear pending lines', async () => {
+  const { voice, mixer, clips } = await setup()
+  voice.read('kite')
+  voice.read('memory')
+  voice.stop()
+  assert.ok(mixer.canceled)
+  voice.read('paw')
+  clips[0].done()
+  assert.equal(voice.current, 'paw')
+  voice.restart()
+  voice.replay()
+  assert.equal(voice.subtitle, '')
+  assert.equal(clips.length, 2)
+})
+
+test('Muted lines retain timed subtitles and never play late', async () => {
+  const { voice, mixer, clips } = await setup()
+  voice.read('branches')
+  voice.mute(true)
+  assert.ok(mixer.canceled)
+  voice.read('kindling')
+  voice.update(dialogue.branches.duration)
+  assert.equal(voice.subtitle, caption('kindling'))
+  voice.mute(false)
+  voice.update(dialogue.kindling.duration)
+  assert.equal(clips.length, 1)
+  voice.volume = -1
+  assert.equal(mixer.volume, 0)
+  voice.read('wood')
+  assert.equal(clips.length, 1)
+  voice.volume = 2
+  assert.equal(mixer.volume, 1)
+  voice.replay()
+  assert.equal(clips.length, 2)
+})
+
+test('A blocked decode leaves captions working and can recover next session', async (t) => {
+  const { mixer, clips } = await setup()
+  t.mock.method(console, 'warn', () => {})
+  const voice = new Narration(mixer)
+  await voice.load(async () => {
+    throw new Error('Unavailable')
+  })
+  voice.read('return')
+  assert.equal(voice.available, false)
+  assert.equal(voice.subtitle, caption('return'))
+  voice.update(5)
+  assert.equal(voice.subtitle, '')
+  assert.equal(clips.length, 0)
+  await voice.load(async () => new ArrayBuffer(1))
+  voice.read('return')
+  assert.equal(clips.length, 1)
+})
+
+test('A stalled audio driver cannot prevent First light', async () => {
+  const { voice, clips } = await setup()
+  voice.read('fire')
+  voice.read('dawn')
+  voice.update(7)
+  clips[0].done()
+  assert.equal(voice.subtitle, caption('dawn'))
+  voice.update(7)
+  assert.equal(voice.current, undefined)
 })

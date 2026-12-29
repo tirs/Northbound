@@ -128,6 +128,7 @@ kbd,
   color: #e9e7df;
 }
 .ridge {
+  aspect-ratio: 90 / 43;
   width: clamp(62px, 5vw, 110px);
   height: auto;
   color: var(--amber);
@@ -211,6 +212,7 @@ nav button:not(.primary) svg {
   align-items: center;
 }
 #edition {
+  pointer-events: none;
   left: var(--left);
   line-height: 38px;
   color: #bccbd4;
@@ -464,6 +466,7 @@ meter::-webkit-meter-optimum-value {
   border-color: #ffbf7599;
 }
 #speech {
+  white-space: pre-line;
   bottom: 16%;
   background: #061019a6;
   border-radius: 3px;
@@ -672,7 +675,7 @@ h2 {
     font-size: 11px;
   }
 }
-@media (max-height: 530px) {
+@media (max-height: 650px) {
   #edition {
     bottom: 1%;
     font-size: 8px;
@@ -890,32 +893,24 @@ h2 {
     display: none;
   }
 }
-#voiceChoice {
-  width: 100%;
-  min-height: 44px;
-  background: #102433;
-  font-size: 16px;
-  padding: 8px;
-  color: var(--paper);
-  border: 1px solid #b6c5da50;
-}
 #voiceVolume {
   width: 42%;
   min-width: 48px;
   accent-color: var(--amber);
 }
-#modal[data-panel='voice'] summary {
-  cursor: pointer;
-  font-size: 14px;
-  color: var(--amber);
+#location {
+  position: absolute;
+  left: var(--left);
+  top: 12%;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-size: clamp(11px, 1vw, 16px);
+  text-shadow: 0 1px 6px #000;
 }
-#modal[data-panel='voice'] details b,
-#maraVoice {
-  color: var(--amber);
-}
-#modal[data-panel='voice'] .row b {
-  min-width: 3em;
-}
-#previewVoice:disabled {
-  opacity: 0.55;
+#enableAudio {
+  position: absolute;
+  left: 50%;
+  top: 22%;
+  transform: translateX(-50%);
+  background: #061019e0;
 }

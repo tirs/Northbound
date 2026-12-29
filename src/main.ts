@@ -1,5 +1,5 @@
-import { CaptionReader } from './engine/voice'
-import { dialogue } from './game/dialogue'
+import { Narration } from './engine/voice'
+import { voiceTrack } from './game/dialogue'
 import { SceneViewer, subjects } from './game/viewer'
 import './style.css'
 import { vec4 } from 'gl-matrix'
@@ -28,25 +28,9 @@ function el<T extends HTMLElement = HTMLElement>(id: string) {
 const canvas = el<HTMLCanvasElement>('scene')
 const game = new Expedition(),
   sound = new Soundscape()
-const voice = new CaptionReader(
-  sound,
-  window.speechSynthesis,
-  typeof SpeechSynthesisUtterance === 'undefined'
-    ? undefined
-    : (value) => new SpeechSynthesisUtterance(value),
-)
-voice.voiceURI = get('speaker') ?? ''
+const voice = new Narration(sound)
 voice.volume = Number(get('voiceLevel') ?? 1)
-const rate = Number(get('voiceRate'))
-if ([0.87, 0.97, 1.07].includes(rate)) voice.rate = rate
-let refreshChoices: (() => void) | undefined
-window.speechSynthesis?.addEventListener?.('voiceschanged', () => {
-  voice.voicesChanged()
-  refreshChoices?.()
-})
-game.onLine = (key) => {
-  void voice.read(key)
-}
+game.onLine = (key) => voice.read(key)
 const title = el('title'),
   modal = el('modal'),
   hud = el('hud'),
@@ -138,17 +122,12 @@ function size() {
     canvas.height = h
   }
 }
-function stopSpeech() {
-  refreshChoices = undefined
-  voice.onStatus = () => {}
-  voice.stop()
-}
 function close() {
-  stopSpeech()
   modal.hidden = true
   modal.dataset.panel = ''
   resetInput()
   if (running) {
+    sound.unlock()
     size()
     canvas.focus({ preventScroll: true })
     sound.update(clock, weather(game).storm, weather(game).heat, false)
@@ -157,8 +136,8 @@ function close() {
 const buttons = el('buttons'),
   body = el('body')
 function panel(key: string, label: string) {
-  stopSpeech()
   resetInput()
+  show('enableAudio', false)
   modal.dataset.panel = key
   modal.hidden = false
   text('panelTitle', label)
@@ -210,12 +189,26 @@ function settings() {
     audio()
     settings()
   })
-  row(
-    'Mara’s voice',
-    voice.volume ? (voice.recordings ? 'Recordings' : (voice.selected?.name ?? 'Setup')) : 'Off',
-    voicePanel,
-  )
-  body.lastElementChild!.id = 'voiceSettings'
+  const control = document.createElement('label')
+  control.className = 'row'
+  control.textContent = 'Mara’s voice'
+  const volume = document.createElement('input')
+  volume.type = 'range'
+  volume.id = 'voiceVolume'
+  volume.setAttribute('aria-label', 'Voice volume')
+  volume.min = '0'
+  volume.max = '100'
+  volume.step = '5'
+  volume.value = String(Math.round(voice.volume * 100))
+  const level = document.createElement('b')
+  level.textContent = volume.value + '%'
+  control.append(volume, level)
+  body.appendChild(control)
+  volume.oninput = () => {
+    voice.volume = Number(volume.value) / 100
+    set('voiceLevel', String(voice.volume))
+    level.textContent = volume.value + '%'
+  }
   row('Story captions', captions ? 'On' : 'Off', () => {
     captions = !captions
     set('captions', captions ? '1' : '0')
@@ -230,141 +223,10 @@ function settings() {
   option('Credits', credits)
   option('Back', back)
 }
-function voicePanel() {
-  panel('voice', 'Mara’s voice')
-  const choice = document.createElement('select')
-  choice.id = 'voiceChoice'
-  choice.setAttribute('aria-label', 'English voice')
-  body.appendChild(choice)
-  function updateChoices() {
-    if (!choice.isConnected) return
-    const preferred = voice.voices
-    choice.replaceChildren(
-      new Option(
-        preferred.length ? 'Automatic (' + preferred[0].name + ')' : 'No local English voice',
-        '',
-      ),
-    )
-    for (const v of preferred) choice.add(new Option(v.name + ' (' + v.lang + ')', v.voiceURI))
-    choice.disabled = !preferred.length
-    choice.value = preferred.some((v) => v.voiceURI === voice.voiceURI) ? voice.voiceURI : ''
-  }
-  updateChoices()
-  choice.onchange = () => {
-    voice.stop()
-    voice.voiceURI = choice.value
-    set('speaker', voice.voiceURI)
-    refresh()
-  }
-
-  const control = document.createElement('label')
-  control.className = 'row'
-  control.textContent = 'Voice volume'
-  const volume = document.createElement('input')
-  volume.type = 'range'
-  volume.id = 'voiceVolume'
-  volume.min = '0'
-  volume.max = '100'
-  volume.step = '5'
-  volume.value = String(Math.round(voice.volume * 100))
-  const level = document.createElement('b')
-  level.textContent = volume.value + '%'
-  control.append(volume, level)
-  body.appendChild(control)
-  volume.oninput = () => {
-    voice.volume = Number(volume.value) / 100
-    set('voiceLevel', String(voice.volume))
-    level.textContent = volume.value + '%'
-    refresh()
-  }
-  const speed = option(
-    'Reading speed',
-    () => {
-      voice.stop()
-      voice.rate = voice.rate === 0.97 ? 0.87 : voice.rate === 0.87 ? 1.07 : 0.97
-      set('voiceRate', String(voice.rate))
-      updateRate()
-    },
-    false,
-    body,
-  )
-  speed.className = 'setting'
-  const speedLabel = document.createElement('b')
-  const updateRate = () =>
-    (speedLabel.textContent = voice.rate === 0.97 ? 'Normal' : voice.rate < 0.97 ? 'Slow' : 'Brisk')
-  speed.appendChild(speedLabel)
-  updateRate()
-  const status = document.createElement('p')
-  status.setAttribute('role', 'status')
-  status.id = 'voiceStatus'
-  body.appendChild(status)
-  const preview = option('Preview device voice', () => {
-    void voice.read('shelter', true)
-  })
-  preview.id = 'previewVoice'
-  const importFiles = document.createElement('input')
-  importFiles.hidden = true
-  importFiles.type = 'file'
-  importFiles.accept = '.mp3,.wav,.ogg,.m4a'
-  importFiles.multiple = true
-  body.appendChild(importFiles)
-  const pick = option('Load actor recordings', () => importFiles.click())
-  const info = document.createElement('details')
-  const description = document.createElement('summary')
-  description.textContent = 'How to use recorded dialogue'
-  const instructions = document.createElement('p')
-  instructions.textContent =
-    'Choose one or more local WAV, MP3, OGG or M4A files, up to 8 MB and 12 seconds each. Use the names below. Selected takes replace device speech for this session only. Nothing is uploaded.'
-  info.append(description, instructions)
-  for (const [key, words] of Object.entries(dialogue)) {
-    const p = document.createElement('p')
-    const label = document.createElement('b')
-    label.textContent = key + '.wav'
-    p.append(label, ' ', words)
-    info.appendChild(p)
-  }
-  body.appendChild(info)
-  importFiles.onchange = () => {
-    if (!importFiles.files?.length) return
-    if (voice.setRecordings(Array.from(importFiles.files))) voicePanel()
-    else status.textContent = 'No matching files. Check the names and file sizes below.'
-  }
-  if (voice.recordings)
-    option('Remove recordings', () => {
-      voice.setRecordings([])
-      voicePanel()
-    })
-  option('Back', settings)
-  function refresh() {
-    if (!status.isConnected) return
-    preview.disabled = muted || !voice.volume || !voice.selected
-    pick.textContent = voice.recordings
-      ? 'Change recordings (' + voice.recordings + ' loaded)'
-      : 'Load actor recordings'
-    if (muted) status.textContent = 'Sound is off. Enable it in Settings to hear dialogue.'
-    else if (!voice.volume) status.textContent = 'Voice volume is off.'
-    else if (voice.state === 'failed')
-      status.textContent = 'Playback failed. Check your voice or recording.'
-    else if (!voice.selected)
-      status.textContent = voice.recordings
-        ? 'Only the loaded lines will play.'
-        : 'No local English voice is available. Install a device voice or load recordings. Captions remain available.'
-    else if (voice.state === 'speaking') status.textContent = 'Playing the selected voice.'
-    else
-      status.textContent =
-        'Uses English voices installed on this device. Natural and enhanced voices are preferred.'
-  }
-  voice.onStatus = refresh
-  refreshChoices = () => {
-    updateChoices()
-    refresh()
-  }
-  refresh()
-}
-
 function credits() {
   panel('credits', 'Credits')
   line('Northbound is an original survival story. Mara Voss and Kite are fictional characters.')
+  line('Mara’s narration was generated with Sound and edited for this chapter.')
   line(
     'Built with Blender, WebGL 2, TypeScript and gl-matrix. Noto Sans by Google. The title art, mountain panoramas, ice, foliage and surface textures use generated imagery.',
   )
@@ -449,6 +311,8 @@ function wheel() {
   })
 }
 function home() {
+  voice.restart()
+  show('enableAudio', false)
   viewer = undefined
   resetInput()
   show('viewer', false)
@@ -479,6 +343,7 @@ function ending() {
   })
 }
 function collapsed() {
+  voice.stop()
   panel('collapsed', 'Lost to the cold')
   line('The cold caught up with Mara. Recover at the last checkpoint and look for a dry route.')
   option(
@@ -490,22 +355,22 @@ function collapsed() {
   )
   option('Return to title', home)
 }
+async function readAsset(path: string) {
+  const data = window.NB_PACK?.[path]
+  if (data) {
+    const decoded = atob(data.slice(data.indexOf(',') + 1))
+    const bytes = new Uint8Array(decoded.length)
+    for (let i = 0; i < bytes.length; i++) bytes[i] = decoded.charCodeAt(i)
+    return bytes.buffer
+  }
+  const res = await fetch('./' + path)
+  if (!res.ok) throw new Error('Missing ' + path)
+  return await res.arrayBuffer()
+}
+
 async function loadAssets() {
   progress.max = textures.length + models.length + 1
   progress.value = 0
-  const read = async (name: string) => {
-    const path = 'models/' + name + '.glb'
-    const data = window.NB_PACK?.[path]
-    if (data) {
-      const decoded = atob(data.slice(data.indexOf(',') + 1))
-      const bytes = new Uint8Array(decoded.length)
-      for (let i = 0; i < bytes.length; i++) bytes[i] = decoded.charCodeAt(i)
-      return bytes.buffer
-    }
-    const res = await fetch('./' + path)
-    if (!res.ok) throw new Error('Missing ' + path)
-    return await res.arrayBuffer()
-  }
   const image = async (name: string) => {
     const img = new Image()
     const path = 'images/' + name + '.png'
@@ -518,7 +383,7 @@ async function loadAssets() {
     Promise.all(textures.map(async (key) => [key, await image(key)] as const)),
     Promise.all(
       models.map(async (key) => {
-        const bytes = await read(key)
+        const bytes = await readAsset('models/' + key + '.glb')
         progress.value++
         return [key, bytes] as const
       }),
@@ -550,13 +415,16 @@ async function start(checkpoint?: Checkpoint, inspect = false) {
   clean = false
   try {
     await ready
+    const narration = inspect ? undefined : voice.load(() => readAsset(voiceTrack))
     if (!renderer) {
       await new Promise((resolve) => requestAnimationFrame(resolve))
       await loadAssets()
     }
+    await narration
     size()
     clock = 0
     last = 0
+    sound.update(0, 0, 0, false)
     if (inspect) {
       viewer = new SceneViewer()
       show('viewer', true)
@@ -566,7 +434,6 @@ async function start(checkpoint?: Checkpoint, inspect = false) {
     loading.hidden = true
     running = true
     canvas.focus({ preventScroll: true })
-    sound.update(0, 0, 0, false)
     if (!checkpoint && !inspect) sound.play('ice')
   } catch (e) {
     console.error(e)
@@ -588,25 +455,10 @@ function chooseSubject(subject: string) {
   for (const button of subjectButtons)
     button.setAttribute('aria-pressed', String(button.textContent === subject))
   show('kiteControls', subject === 'Kite')
-  show('maraVoice', subject === 'Mara')
-  show('viewHint', subject !== 'Kite' && subject !== 'Mara')
-  text('maraVoice', 'Hear Mara')
+  show('viewHint', subject !== 'Kite')
   text('kiteFrame', 'Full body')
   text('viewHint', 'Drag to orbit')
 }
-click('maraVoice', async () => {
-  if (viewer?.subject !== 'Mara') return
-  if (muted || !voice.volume) {
-    text('maraVoice', 'Voice muted')
-    return
-  }
-  await voice.read('shelter')
-  if (viewer?.subject === 'Mara')
-    text(
-      'maraVoice',
-      voice.state === 'failed' || voice.state === 'unavailable' ? 'Check voice settings' : 'Hear Mara',
-    )
-})
 click('callKite', () => {
   if (viewer?.subject !== 'Kite') return
   viewer.whistle(clock)
@@ -674,7 +526,7 @@ function escapeKey() {
   if (viewer) return home()
   if (!modal.hidden) {
     const key = modal.dataset.panel ?? ''
-    if (key === 'credits' || key === 'voice') settings()
+    if (key === 'credits') settings()
     else if (['settings', 'controls'].includes(key)) back()
     else if (!['ending', 'collapsed'].includes(key)) close()
   } else pause()
@@ -689,6 +541,10 @@ click('sound', () => {
   sound.unlock()
   muted = !muted
   audio()
+})
+click('enableAudio', () => {
+  sound.unlock()
+  voice.replay()
 })
 click('pauseGame', pause)
 click('skip', skip)
@@ -748,7 +604,7 @@ window.addEventListener('keydown', (e) => {
     return
   }
   if (k === 'KeyV') {
-    void voice.replay()
+    if (game.mode === 'play') voice.replay()
     return
   }
   if (game.mode === 'intro') {
@@ -768,7 +624,6 @@ window.addEventListener('blur', () => {
 })
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    voice.stop()
     sound.update(clock, 0, 0, true)
     if (!paused()) pause()
   } else last = 0
@@ -849,25 +704,28 @@ function paint(dt: number) {
   }
   const run =
     keys.has('ShiftLeft') || keys.has('ShiftRight') || Math.hypot(touchRight, touchFront) > 0.92
+  voice.update(dt)
   game.update(dt, touchRight + axis('KeyD', 'KeyA'), touchFront + axis('KeyW', 'KeyS'), run)
   const s = game.state
   const { storm, heat } = weather(game)
   sound.update(clock, storm, heat, false)
   const view = renderer!.render(game, clock, quality === 1 || adaptive < 0.66, reduced)
-  intro.hidden = game.mode !== 'intro'
+  const cinematic = game.mode === 'intro' || game.mode === 'ending'
+  const subtitle = captions || !voice.available ? voice.subtitle : ''
+  show('enableAudio', !muted && sound.suspended && !clean)
+  intro.hidden = !cinematic
   hud.hidden = game.mode !== 'play' || clean
-  el('curtain').hidden = intro.hidden
-  if (!intro.hidden) {
+  show('curtain', game.mode === 'intro')
+  if (cinematic) {
+    show('skip', game.mode === 'intro')
     el('curtain').style.opacity = String(view.fade)
-    text('caption', captions || voice.unavailable ? view.caption : '')
+    text('location', view.caption)
+    text('caption', subtitle)
+    if (game.mode === 'ending' && game.elapsed > 6 && !voice.current) ending()
     return
   }
   if (game.mode === 'collapsed') {
     collapsed()
-    return
-  }
-  if (game.mode === 'ending') {
-    if (game.elapsed > 6) ending()
     return
   }
   if (clean) return
@@ -892,7 +750,7 @@ function paint(dt: number) {
       : s.warmth < 30
         ? 'Warmth is low. Check your pack or reach the fire.'
         : ''
-  text('speech', captions || voice.unavailable || !message.startsWith('Mara:') ? message : '')
+  text('speech', [message, subtitle].filter(Boolean).join('\n'))
   el('frost').style.opacity = String(clamp((36 - s.warmth) / 42 + game.flash * 0.75))
   const marker = el('marker'),
     target = game.target
@@ -943,7 +801,9 @@ function frame(ms: number) {
     if (!title.hidden && modal.hidden) menu(ms * 0.001)
     return
   }
-  const dt = last ? clamp((ms - last) * 0.001, 0, 0.135) : 0
+  // Slow graphics must not stretch the silent gaps between shots.
+  const cinematic = !viewer && (game.mode === 'intro' || game.mode === 'ending')
+  const dt = last ? clamp((ms - last) * 0.001, 0, cinematic ? 1 : 0.135) : 0
   last = ms
   if (!modal.hidden) return
   clock += dt

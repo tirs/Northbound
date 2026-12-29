@@ -95,16 +95,92 @@ async function load(sound, context, duration = 8) {
   await pending
 }
 
-test('Missing audio and failed decodes signal the spoken caption fallback', async (t) => {
+test('An unavailable mixer, bad decode or empty track reports that speech cannot play', async (t) => {
   const { sound, context } = setup(t)
   const bytes = new ArrayBuffer(8)
   await assert.rejects(new Soundscape().loadDialogue(bytes), /context unavailable/)
   const pending = sound.loadDialogue(bytes)
   context.decodes[0].reject(new Error('Invalid audio'))
   await assert.rejects(pending, /Invalid audio/)
+  await assert.rejects(load(sound, context, 0), /Empty dialogue track/)
   const count = context.sources.length
-  sound.speak(0, 1)
+  assert.equal(sound.speak(0, 1), false)
   assert.equal(context.sources.length, count)
+})
+
+test('Natural completion can start another region without decoding again or double advancing', async (t) => {
+  const { sound, context, scene } = setup(t)
+  await load(sound, context)
+  const finished = []
+  assert.equal(
+    sound.speak(0, 2, () => {
+      finished.push('first')
+      assert.equal(
+        sound.speak(3, 4, () => finished.push('second')),
+        true,
+      )
+    }),
+    true,
+  )
+  const first = context.sources.at(-1)
+  context.currentTime = 2
+  first.onended()
+  const second = context.sources.at(-1)
+  assert.deepEqual(second.started, [2, 3, 4])
+  assert.equal(first.buffer, second.buffer)
+  assert.equal(context.decodes.length, 1)
+  first.onended()
+  assert.deepEqual(finished, ['first'])
+  assert.ok(scene.gain.value < 1)
+  context.currentTime = 6
+  second.onended()
+  second.onended()
+  assert.deepEqual(finished, ['first', 'second'])
+  assert.equal(scene.gain.value, 1)
+})
+
+test('Skip, mute, zero volume and track replacement cancel current and paused callbacks', async (t) => {
+  const { sound, context, scene } = setup(t)
+  const cancelled = () => assert.fail('A cancelled line advanced the queue')
+  await load(sound, context)
+  for (const cancel of [
+    () => sound.stopDialogue(),
+    () => sound.mute(true),
+    () => sound.setVoiceVolume(0),
+    () => load(sound, context),
+  ]) {
+    for (const paused of [false, true]) {
+      assert.equal(sound.speak(1, 3, cancelled), true)
+      const old = context.sources.at(-1)
+      if (paused) sound.update(0, 0, 0, true)
+      await cancel()
+      sound.mute(false)
+      sound.setVoiceVolume(1)
+      sound.update(0, 0, 0, false)
+      old.onended()
+      assert.equal(context.sources.at(-1), old)
+      assert.equal(scene.gain.value, 1)
+    }
+  }
+})
+
+test('An unavailable output or rejected start cannot leave the mix ducked', async (t) => {
+  const { sound, context, scene } = setup(t)
+  await load(sound, context)
+  const create = context.createBufferSource.bind(context)
+  context.createBufferSource = () => {
+    const source = create()
+    source.start = () => {
+      throw new Error('Output unavailable')
+    }
+    return source
+  }
+  assert.equal(sound.speak(0, 2), false)
+  assert.equal(context.sources.at(-1).outputs.length, 0)
+  assert.equal(scene.gain.value, 1)
+  context.createBufferSource = create
+  await context.close()
+  assert.equal(sound.speak(0, 2), false)
 })
 
 test('Voice and scene have independent gains, a common mute, and smooth clip boundaries', async (t) => {
@@ -143,7 +219,7 @@ test('Voice and scene have independent gains, a common mute, and smooth clip bou
 test('Invalid regions and late ended events cannot interrupt the replacement line', async (t) => {
   const { sound, context, scene } = setup(t)
   await load(sound, context)
-  sound.speak(0, 3)
+  sound.speak(0, 3, () => assert.fail('An interrupted line advanced the queue'))
   const first = context.sources.at(-1)
   for (const [offset, duration] of [
     [-1, 2],
@@ -152,7 +228,7 @@ test('Invalid regions and late ended events cannot interrupt the replacement lin
     [NaN, 1],
     [0, Infinity],
   ]) {
-    sound.speak(offset, duration)
+    assert.equal(sound.speak(offset, duration), false)
   }
   assert.equal(context.sources.at(-1), first)
   context.currentTime = 0.25
@@ -185,18 +261,44 @@ test('Pausing retains the unplayed samples unless the player skips the scene', a
   assert.equal(context.sources.length, count)
 })
 
-test('Spoken captions and recorded lines hold ducking until both have finished', async (t) => {
+test('Pausing preserves completion even if the audio ends before the event arrives', async (t) => {
+  const { sound, context } = setup(t)
+  await load(sound, context)
+  for (const elapsed of [1, 2.1]) {
+    let completed = 0
+    assert.equal(
+      sound.speak(1, 2, () => completed++),
+      true,
+    )
+    const old = context.sources.at(-1)
+    context.currentTime += elapsed
+    sound.update(0, 0, 0, true)
+    assert.equal(sound.speak(3, 1), false)
+    old.onended()
+    assert.equal(completed, 0)
+    context.currentTime += 5
+    sound.update(0, 0, 0, false)
+    if (elapsed < 2) {
+      assert.equal(completed, 0)
+      const resumed = context.sources.at(-1)
+      assert.deepEqual(resumed.started, [context.currentTime, 2, 1])
+      context.currentTime += 1
+      resumed.onended()
+    }
+    old.onended()
+    assert.equal(completed, 1)
+  }
+})
+
+test('Voice level controls how far the background drops during narration', async (t) => {
   const { sound, context, scene } = setup(t)
-  sound.setSpeaking(true)
-  assert.ok(scene.gain.value < 1)
   await load(sound, context)
   sound.speak(0, 2)
-  sound.setSpeaking(false)
-  assert.ok(scene.gain.value < 1)
-  sound.setSpeaking(true)
+  const normal = scene.gain.value
+  assert.ok(normal < 1)
+  sound.setVoiceVolume(0.5)
+  assert.ok(scene.gain.value > normal && scene.gain.value < 1)
   context.sources.at(-1).onended()
-  assert.ok(scene.gain.value < 1)
-  sound.setSpeaking(false)
   assert.equal(scene.gain.value, 1)
 })
 
@@ -209,7 +311,6 @@ test('A late decode cannot replace a newer clip or revive audio after disposal',
   sound.speak(3, 3)
   const voice = context.sources.at(-1)
   assert.deepEqual(voice.started, [0, 3, 1])
-  sound.setSpeaking(true)
   const late = sound.loadDialogue(new ArrayBuffer(8))
   sound.dispose()
   assert.equal(context.state, 'closed')

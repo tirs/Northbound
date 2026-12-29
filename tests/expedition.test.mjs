@@ -60,6 +60,8 @@ for (const dt of [1 / 60, 0.04, 0.164]) {
       assert.ok(valid(state))
       saved.push(state)
     }
+    const lines = []
+    game.onLine = (id) => lines.push(id)
     const effects = []
     game.onEffect = (effect) => effects.push(effect)
     for (let i = 0; i < 16 && game.mode === 'play'; i++) {
@@ -70,6 +72,20 @@ for (const dt of [1 / 60, 0.04, 0.164]) {
       if (game.stage === stage) game.interact()
     }
     assert.equal(game.mode, 'ending')
+    assert.deepEqual(lines, [
+      'paw',
+      'kit',
+      'radio',
+      'track',
+      'medicine',
+      'bandage',
+      'branches',
+      'kindling',
+      'wood',
+      'tarp',
+      'fire',
+      'dawn',
+    ])
     assert.equal(game.state.bandaged, true)
     assert.equal(new Set(game.state.wood).size, 2)
     assert.equal(saved[0].stage, 1)

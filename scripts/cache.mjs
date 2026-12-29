@@ -4,6 +4,7 @@ const files = readdirSync('dist', { recursive: true, withFileTypes: true })
   .filter((f) => f.isFile() && f.name !== 'sw.js')
   .map((f) => f.parentPath.replace(/^dist/, '.') + '/' + f.name)
   .sort()
+if (!files.includes('./audio/mara.mp3')) throw new Error('Missing Mara narration in the game cache')
 const hash = createHash('sha256')
 for (const f of files) hash.update(f).update(readFileSync('dist/' + f))
 const version = 'northbound-glacier-' + hash.digest('hex').slice(0, 14)
@@ -11,7 +12,9 @@ const worker = `
 const version=${JSON.stringify(version)}
 const files=${JSON.stringify(files)}
 self.addEventListener('install',event=>{
- event.waitUntil(caches.open(version).then(cache=>cache.addAll(files)))
+ // Revalidate stable asset URLs, including voice tracks, when installing a new version.
+ const requests=files.map(file=>new Request(file,{cache:'no-cache'}))
+ event.waitUntil(caches.open(version).then(cache=>cache.addAll(requests)))
 })
 self.addEventListener('activate',event=>{
  event.waitUntil(caches.keys().then(names=>Promise.all(names

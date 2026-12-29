@@ -61,6 +61,8 @@ test('Kite advances each gait by actual travel and holds the phase on Stay', () 
 test('Bark plays at rest and leaves the legs moving on approach and Fetch', () => {
   const intro = new Expedition()
   intro.update(7.7)
+  assert.equal(intro.dogAction, 'Idle')
+  intro.update(1.85)
   assert.equal(intro.dogAction, 'Bark')
   for (const fetch of [false, true]) {
     const game = new Expedition()

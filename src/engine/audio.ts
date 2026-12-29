@@ -286,6 +286,7 @@ function graph(context: AudioContext, voiceVolume: number) {
 interface Line {
   offset: number
   duration: number
+  onEnded?: () => void
 }
 
 interface ActiveLine extends Line {
@@ -307,7 +308,11 @@ export class Soundscape {
   private dialogueVersion = 0
   private activeLine?: ActiveLine
   private pausedLine?: Line
-  private externalSpeech = false
+
+  get suspended() {
+    const state = this.mix?.context.state
+    return !!state && state !== 'running' && state !== 'closed'
+  }
 
   /** Call from a trusted pointer or key event. Subsequent gestures can resume suspended tabs. */
   unlock(): void {
@@ -331,6 +336,7 @@ export class Soundscape {
   mute(value: boolean): void {
     if (value === this.muted) return
     this.muted = value
+    if (value) this.stopDialogue()
     this.refreshVolume()
   }
 
@@ -341,7 +347,7 @@ export class Soundscape {
     master.gain.setTargetAtTime(gain, context.currentTime, gain ? 0.09 : 0.016)
   }
 
-  /** Decode a single local recording. Skip late results after a reload or teardown. */
+  /** Decode the dialogue track once. Ignore late results after a reload or teardown. */
   async loadDialogue(data: ArrayBuffer): Promise<void> {
     if (!this.mix || this.mix.context.state === 'closed') throw new Error('Audio context unavailable')
     const { context } = this.mix
@@ -354,6 +360,8 @@ export class Soundscape {
       return
     }
     if (version !== this.dialogueVersion) return
+    if (!Number.isFinite(buffer?.duration) || buffer.duration <= 0)
+      throw new Error('Empty dialogue track')
     this.stopDialogue()
     this.dialogueBuffer = buffer
   }
@@ -361,33 +369,28 @@ export class Soundscape {
   setVoiceVolume(level: number): void {
     if (!Number.isFinite(level)) return
     this.voiceVolume = unit(level)
+    if (!this.voiceVolume) this.stopDialogue()
     if (!this.mix) return
     const { context, dialogue } = this.mix
     dialogue.gain.setTargetAtTime(this.voiceVolume, context.currentTime, 0.016)
     this.duckScene()
   }
 
-  /** Allow spoken captions rendered outside this audio graph to duck the scene. */
-  setSpeaking(active: boolean): void {
-    if (this.externalSpeech === active) return
-    this.externalSpeech = active
-    this.duckScene()
-  }
-
   private duckScene(): void {
     if (!this.mix) return
     const { scene, context } = this.mix
-    const gain = this.activeLine || this.externalSpeech ? 1 - 0.56 * this.voiceVolume : 1
+    const gain = this.activeLine ? 1 - 0.56 * this.voiceVolume : 1
     scene.gain.setTargetAtTime(gain, context.currentTime, gain < 1 ? 0.022 : 0.15)
   }
 
-  speak(startSeconds: number, durationSeconds: number): void {
-    if (!this.mix || !this.dialogueBuffer || this.paused || this.muted || !this.voiceVolume) return
-    if (!Number.isFinite(startSeconds) || startSeconds < 0 || !Number.isFinite(durationSeconds)) return
+  /** Return whether the region was scheduled. Only natural completion advances a queue. */
+  speak(startSeconds: number, durationSeconds: number, onEnded?: () => void): boolean {
+    if (!this.mix || !this.dialogueBuffer || this.paused || this.muted || !this.voiceVolume) return false
+    if (!Number.isFinite(startSeconds) || startSeconds < 0 || !Number.isFinite(durationSeconds))
+      return false
     const duration = Math.min(durationSeconds, this.dialogueBuffer.duration - startSeconds)
-    if (duration <= 0) return
-    this.stopDialogue()
     const { context, dialogue } = this.mix
+    if (duration <= 0 || context.state === 'closed') return false
     const now = context.currentTime
     const source = context.createBufferSource()
     const envelope = context.createGain()
@@ -404,10 +407,19 @@ export class Soundscape {
       if (this.activeLine?.source !== source) return
       this.activeLine = undefined
       this.duckScene()
+      onEnded?.()
     }
-    this.activeLine = { source, envelope, offset: startSeconds, duration, startedAt: now }
+    try {
+      source.start(now, startSeconds, duration)
+    } catch {
+      source.disconnect()
+      envelope.disconnect()
+      return false
+    }
+    this.stopDialogue()
+    this.activeLine = { source, envelope, offset: startSeconds, duration, startedAt: now, onEnded }
     this.duckScene()
-    source.start(now, startSeconds, duration)
+    return true
   }
 
   stopDialogue(): void {
@@ -451,15 +463,16 @@ export class Soundscape {
     if (paused !== this.paused) {
       this.paused = paused
       if (paused && this.activeLine && this.mix) {
-        const { offset, duration, startedAt } = this.activeLine
-        const elapsed = this.mix.context.currentTime - startedAt
+        const { offset, duration, startedAt, onEnded } = this.activeLine
+        const elapsed = Math.min(duration, this.mix.context.currentTime - startedAt)
         this.stopDialogue()
-        if (elapsed < duration)
-          this.pausedLine = { offset: offset + elapsed, duration: duration - elapsed }
+        this.pausedLine = { offset: offset + elapsed, duration: duration - elapsed, onEnded }
       } else if (!paused && this.pausedLine) {
-        const { offset, duration } = this.pausedLine
+        const { offset, duration, onEnded } = this.pausedLine
         this.pausedLine = undefined
-        this.speak(offset, duration)
+        // A source can finish before the browser dispatches its ended event.
+        if (duration === 0) onEnded?.()
+        else this.speak(offset, duration, onEnded)
       }
       this.refreshVolume()
     }
@@ -482,7 +495,6 @@ export class Soundscape {
   }
 
   dispose(): void {
-    this.externalSpeech = false
     if (!this.mix) return
     this.dialogueVersion++
     this.stopDialogue()

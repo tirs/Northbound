@@ -1,13 +1,24 @@
 import { readFileSync as read, writeFileSync, readdirSync } from 'node:fs'
 const path = process.argv[2] ?? 'Northbound.html'
-const mime = { png: 'image/png', ttf: 'font/ttf', glb: 'model/gltf-binary', svg: 'image/svg+xml' }
+const mime = {
+  png: 'image/png',
+  ttf: 'font/ttf',
+  glb: 'model/gltf-binary',
+  svg: 'image/svg+xml',
+  mp3: 'audio/mpeg',
+}
 const data = (f) =>
   'data:' + mime[f.split('.').at(-1)] + ';base64,' + read('dist/' + f).toString('base64')
 const assets = {}
-for (const d of ['models', 'images'])
-  for (const name of readdirSync('dist/' + d)) {
-    if (name !== 'northbound.png') assets[d + '/' + name] = data(d + '/' + name)
+for (const d of ['models', 'images', 'audio']) {
+  for (const entry of readdirSync('dist/' + d, { withFileTypes: true })) {
+    if (!entry.isFile() || entry.name === 'northbound.png') continue
+    if (d === 'audio' && !entry.name.endsWith('.mp3')) continue
+    const file = d + '/' + entry.name
+    assets[file] = data(file)
   }
+}
+if (!assets['audio/mara.mp3']) throw new Error('Missing Mara narration in the standalone game')
 const markup = read('dist/index.html', 'utf8')
 const bundle = markup.match(/<script type="module"[^>]*src="(.+?)"><\/script>/)
 const sheet = markup.match(/<link rel="stylesheet"[^>]*href="(.+?)">/)

@@ -2,7 +2,14 @@
 
 The first three playable milestones were imported into this repository from local development. The public snapshots include the playable assets and Blender generators. Local editor files are excluded because they can embed machine-specific paths.
 
-## 0.4.0 | Dialogue playback
+## 0.5.0 | Mara’s narration
+
+- Embedded an original English voice performance in the hosted game and single-file build. The story plays automatically from the opening shot to First light, with a separate line on checkpoint recovery.
+- Replaced device voice selection, recording imports and previews with a single volume slider. Sound, captions and the replay key remain available.
+- Queued close interactions, synchronized subtitles with playback and preserved the recording position through menus. Moved Kite’s opening bark into the gap between lines.
+- Added tests for recorded playback without installed voices, the full objective sequence, resume and offline caching.
+
+## [0.4.0 | Dialogue playback](https://github.com/tirs/Northbound/commit/36baf566815ba089397d671083824b464331932a)
 
 - Added 11 event-driven story lines with captions, local device speech and support for actor recordings.
 - Added an English voice selector, preview, independent volume, reading speed and replay.
