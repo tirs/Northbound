@@ -391,7 +391,7 @@ async function start(checkpoint?: Checkpoint, inspect = false) {
     if (inspect) {
       viewer = new SceneViewer()
       show('viewer', true)
-      chooseSubject('Mara')
+      chooseSubject('Kite')
     } else game.start(checkpoint)
     title.hidden = true
     loading.hidden = true
@@ -417,8 +417,22 @@ function chooseSubject(subject: string) {
   zoom.value = '100'
   for (const button of subjectButtons)
     button.setAttribute('aria-pressed', String(button.textContent === subject))
+  show('kiteControls', subject === 'Kite')
+  show('viewHint', subject !== 'Kite')
+  text('kiteFrame', 'Full body')
   text('viewHint', 'Drag to orbit')
 }
+click('callKite', () => {
+  if (viewer?.subject !== 'Kite') return
+  viewer.whistle(clock)
+  sound.play('whistle')
+})
+click('kiteFrame', () => {
+  if (viewer?.subject !== 'Kite') return
+  viewer.frameKite(!viewer.portrait)
+  zoom.value = '100'
+  text('kiteFrame', viewer.portrait ? 'Full body' : 'Close-up')
+})
 zoom.oninput = () => {
   if (viewer) viewer.zoom = Number(zoom.value) / 100
 }
@@ -576,6 +590,8 @@ let look = -1,
 canvas.onpointerdown = (e) => {
   if (!paused() && (viewer || game.mode === 'play')) {
     if (!viewer) game.interaction = null
+    else if (e.pointerType !== 'mouse')
+      viewer.lookAt((2 * e.clientX) / innerWidth - 1, 1 - (2 * e.clientY) / innerHeight, clock)
     look = e.pointerId
     canvas.setPointerCapture(look)
     lx = e.clientX
@@ -583,7 +599,11 @@ canvas.onpointerdown = (e) => {
   }
 }
 canvas.onpointermove = (e) => {
-  if (e.pointerId !== look || paused()) return
+  if (paused()) return
+  if (viewer && look === -1 && e.pointerType === 'mouse') {
+    viewer.lookAt((2 * e.clientX) / innerWidth - 1, 1 - (2 * e.clientY) / innerHeight, clock)
+  }
+  if (e.pointerId !== look) return
   const speed = 2.8 / Math.max(innerWidth, innerHeight)
   if (viewer) viewer.rotate((e.clientX - lx) * speed * 1.82, (e.clientY - ly) * speed)
   else {

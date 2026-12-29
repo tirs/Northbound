@@ -29,6 +29,11 @@ try {
     await page.screenshot({ path: output + '/' + name + '-title.png' })
     await click('#viewScenes')
     await page.locator('#viewer').waitFor({ state: 'visible' })
+    assert.equal(await page.locator('#subjects [aria-pressed=true]').textContent(), 'Kite')
+    await click('#callKite')
+    await click('#kiteFrame')
+    assert.equal(await page.locator('#kiteFrame').textContent(), 'Close-up')
+    await click('#kiteFrame')
     const subjects = page.locator('#subjects button')
     assert.equal(await subjects.count(), 5)
     for (const subject of ['Mara', 'Kite', 'Aircraft', 'Forest', 'Lake']) {

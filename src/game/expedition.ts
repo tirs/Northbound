@@ -309,6 +309,12 @@ export class Expedition {
     null
   walkCycle = 0
   dogCycle = 0
+  lastWhistle = -Infinity
+  get dogAction() {
+    if (this.mode === 'play' && this.dogSpeed > 0.125) return this.dogSpeed > 1.06 ? 'Trot' : 'Walk'
+    if (this.bark > 0) return 'Bark'
+    return this.state.command === 'Track' ? 'Scent' : 'Idle'
+  }
   tip = ''
   tipTime = 0
   flash = 0
@@ -524,6 +530,7 @@ export class Expedition {
     }
     this.waiting = false
     if (this.carrying >= 0 && cmd !== 'Fetch') this.carrying = -1
+    this.lastWhistle = s.time
     this.onEffect('whistle')
     this.fetchIndex = -1
     this.scoutPoint = null
@@ -674,7 +681,8 @@ export class Expedition {
     }
     if (this.isLit) this.fire = Math.min(1, this.fire + dt)
     if (this.stage === 6 && this.range <= this.reach) this.interact()
-    let goal = forward(p, s.heading, -0.63, 1.32)
+    const heel = s.command === 'Heel' && this.speed > 0.14 && !this.interaction
+    let goal = forward(p, s.heading, heel ? 0.34 : -0.53, 1.32)
     if (this.interaction && [0, 5].includes(this.interaction.stage)) {
       goal = forward(p, bearing(p, this.interaction.pos), 0.93)
     }
@@ -709,7 +717,7 @@ export class Expedition {
     const point = this.dogPath.step(d, dogGoal, pitched)
     const dist = distance(d, point)
     const final = distance(point, dogGoal) < 0.001
-    const rest = final && dist < 0.39
+    const rest = final && dist < (heel ? 0.0001 : 0.39)
     let heading = rest ? (s.command === 'Guard' ? s.heading : bearing(d, p)) : bearing(d, point)
     if (!rest && distance(d, p) < 1.12 && distance(point, p) > 0.55 && touches(d, point, p, 0.45)) {
       const side = wrap(heading - bearing(d, p)) >= 0 ? 1 : -1
@@ -719,15 +727,25 @@ export class Expedition {
     }
     if (!rest || distance(d, p) < 3)
       s.dogHeading += wrap(heading - s.dogHeading) * (1 - Math.exp(-dt * 8))
+    const followSpeed = heel ? Math.max(0, this.speed * Math.cos(s.heading - heading)) : 0
     const speed = rest
       ? 0
-      : Math.min(4.8, final ? dist * 1.7 : 4.8, distance(d, dogGoal) > 6 ? 4.8 : 2.45)
-    this.dogSpeed = mix(this.dogSpeed, speed, 1 - Math.exp(-dt * 9))
+      : Math.min(
+          4.8,
+          final ? dist * 1.7 + followSpeed : 4.8,
+          heel || distance(d, dogGoal) > 6 ? 4.8 : 2.45,
+        )
+    // Slow down while turning and use actual paw travel to drive the stride.
+    const turn = Math.max(0.045, Math.cos(wrap(heading - s.dogHeading)))
+    const travelSpeed = mix(this.dogSpeed, speed * turn, 1 - Math.exp(-dt * 11))
+    this.dogSpeed = 0
     if (!rest && dist > 0.00001) {
-      const path = forward(d, heading, Math.min(dist, this.dogSpeed * dt))
+      const path = forward(d, heading, Math.min(dist, travelSpeed * dt))
       const adjusted = distance(path, p) < 0.48 ? outsideDisc(path, p, 0.48) : path
       const accepted = constrain(adjusted, pitched, true)
-      this.dogCycle += distance(d, accepted)
+      const moved = distance(d, accepted)
+      this.dogSpeed = moved / dt
+      this.dogCycle += moved / (this.dogSpeed > 1.06 ? 1 : 0.505)
       Object.assign(d, accepted)
     }
     if (s.command === 'Guard' && distance(p, ice) < 12 && this.bark < -5) {

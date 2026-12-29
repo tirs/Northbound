@@ -91,7 +91,7 @@ in vec3 P,N,C;
 in vec3 rest;
 in vec2 uv;
 uniform int material,mirrored,hasReflection;
-uniform sampler2D faceTex,coatTex,wearTex,iceMirror;
+uniform sampler2D faceTex,coatTex,maskTex,wearTex,iceMirror;
 out vec4 pixel;
 uniform int kind;
 uniform vec4 base;
@@ -227,12 +227,81 @@ void main(){
     sheen*=.12;
   }else if(material==2){
     vec3 fur=pow(texture(coatTex,uv).rgb,vec3(2.2));
-    albedo=mix(albedo,fur,.63);
-    float strand=noise(plane*vec2(98.,462.));
-    albedo*=.82+.34*strand;
-    lightMix=ambient+sunlight*(.14+.85*slope)*(.17+.83*direct);
-    sheen*=.42;
-    sheen+=rim*(.021+.08*slope*direct)*vec3(1.,.87,.72);
+    albedo=mix(albedo,fur,.58);
+    // The face and ruff need considerably more texels than the flanks.
+    float x=abs(rest.x),y=rest.y,z=rest.z;
+    float face=smoothstep(.402,.53,z)*smoothstep(.60,.728,y);
+    float white=smoothstep(.59,.709,z);
+    float temple=1.-smoothstep(.111,.151,x);
+    float bridge=max(0.,z-.609);
+    vec2 atlas=vec2(638.+rest.x*(3140.+3100.*max(0.,.595-z)),575.-(y-.803)*3560.+1590.*bridge);
+    float ear=smoothstep(.872,.908,y);
+    vec2 ears=vec2(633.+sign(rest.x)*(370.+(x-.064)*2880.),387.-(y-.858)*2580.);
+    vec2 spot=atlas;
+    float trim=1.-smoothstep(448.,486.,abs(spot.x-636.));
+    vec2 eye=vec2((abs(atlas.x-638.)-178.)/57.,(atlas.y-576.)/42.);
+    float clearEye=smoothstep(.945,1.39,length(eye));
+    float avoidNose=1.-(1.-smoothstep(92.,138.,abs(atlas.x-640.)))*smoothstep(781.,854.,atlas.y);
+    float avoidChin=1.-smoothstep(977.,1040.,atlas.y);
+    vec3 faceCoat=pow(texture(maskTex,clamp(spot/1254.,.016,.984)).rgb,vec3(2.2));
+    faceCoat=mix(faceCoat,pow(texture(maskTex,clamp(ears/1254.,.025,.98)).rgb,vec3(2.2)),ear);
+    float pattern=face*temple*clearEye*avoidNose*avoidChin*trim*(1.-.64*white);
+    pattern*=1.-.963*smoothstep(.867,.916,y)*smoothstep(.0,.034,abs(z-.496));
+    albedo=mix(albedo,faceCoat,pattern*.922);
+    vec2 orbital=vec2((x-.053)/.026,(y-.804-(x-.053)*.10)/.016);
+    float lidRim=(1.-smoothstep(.51,1.27,length(orbital)))*smoothstep(.539,.574,z);
+    albedo*=1.-.84*lidRim;
+    float flews=(1.-smoothstep(.693,.743,y))*smoothstep(.569,.647,z);
+    float dots=noise(vec2(y*397.+49.*x,(z+x)*335.));
+    albedo*=1.-.36*smoothstep(.74,1.,dots)*flews;
+    albedo*=1.-.23*smoothstep(.872,.933,y);
+    float ruff=smoothstep(.3,.434,z)*(1.-smoothstep(.5,.592,z))*smoothstep(.46,.667,y);
+    vec2 bib=vec2(633.+rest.x*2760.,1100.+(0.72-y)*660.+74.*sin(rest.z*14.))/1254.;
+    vec3 down=texture(maskTex,clamp(bib,.022,.989)).rgb;
+    albedo=mix(albedo,pow(down,vec3(2.2)),.32*ruff*(1.-face));
+    float strand=noise(uv*vec2(623.,1318.));
+    albedo*=.86+.275*strand;
+    float neck=smoothstep(.314,.404,z)*(1.-smoothstep(.511,.567,z))*smoothstep(.441,.576,y)*(1.-smoothstep(.657,.744,y));
+    float wrapLight=.109+.683*slope;
+    wrapLight=mix(wrapLight,.265+.46*abs(dot(normalize(N),light)),neck*.68);
+    lightMix=ambient*1.038+sunlight*wrapLight*(.19+.81*direct);
+    sheen*=.31;
+    sheen+=rim*(.017+.058*slope*direct)*vec3(1.,.87,.72);
+  }else if(material==12){
+    // The iris lives in the rotating globe. Corneal reflections respond to
+    // the camera and sky, independently of the iris and pupil.
+    vec2 q=(uv-.5)*2.;
+    float r=length(q), az=atan(q.y,q.x);
+    float lines=noise(vec2(az*43.,r*8.))+.52*noise(vec2(az*148.,r*13.));
+    float fiber=smoothstep(.02,1.25,lines);
+    float shadow=1.-smoothstep(-.16,.3,q.y);
+    vec3 amber=mix(vec3(.116,.042,.017),vec3(.263,.114,.041),fiber);
+    amber*=(.25+.77*shadow)*(.66+.39*smoothstep(.27,.36,r));
+    float pupil=.321+.017*sin(.56*time)+.02*dusk;
+    albedo=mix(vec3(.003,.0019,.0026),amber,smoothstep(pupil-.013,pupil+.017,r));
+    albedo=mix(albedo,vec3(.014,.009,.008),smoothstep(.454,.556,r));
+    albedo=mix(albedo,vec3(.127,.097,.080),smoothstep(.603,.738,r))*(1.-.68*smoothstep(.73,1.,r));
+    float skyLight=smoothstep(.0,.24,reflected.y)*(1.-smoothstep(.76,1.,reflected.y));
+    float glint=pow(max(dot(reflected,normalize(vec3(-.55,.77,-.18))),0.),136.);
+    float catchlight=pow(max(dot(reflected,light),0.),145.);
+    float horizon=pow(max(0.,dot(reflected,normalize(v+vec3(.14,.34,.07)))),62.);
+    sheen=vec3(.70,.88,1.)*(.081*skyLight+.61*horizon+.87*glint)+sunlight*catchlight*.95;
+    sheen*=1.-smoothstep(.56,.95,r);
+    vec2 spot=q-vec2(.104,-.159)+.128*vec2(v.x+v.z,v.y);
+    sheen+=vec3(.79,.89,1.)*(1.-smoothstep(.021,.071,length(spot)));
+    lightMix=vec3(.65,.621,.61)+sunlight*slope*direct*.4;
+  }else if(material==13){
+    float grain=noise(vec2(rest.x*933.,rest.y*846.+rest.z*531.));
+    float nose=smoothstep(.682,.713,rest.z);
+    albedo*=.7+.64*grain;
+    lightMix=ambient*.896+sunlight*direct*slope*.64;
+    sheen=vec3(.86,.905,1.)*(.004+.045*max(0.,reflected.y)+.26*spec)*(.21+1.42*grain)*nose;
+    sheen+=vec3(.008,.014,.018)*rim;
+  }else if(material==14){
+    float wet=pow(max(dot(n,normalize(v+vec3(.0,1.,.0))),0.),42.);
+    albedo*=.89+.20*noise(plane*834.);
+    lightMix=ambient+sunlight*direct*slope*.65;
+    sheen=vec3(.083,.081,.078)*wet+.033*rim;
   }else if(material==3||material==4){
     float grit=texture(wearTex,uv*.66).r;
     float weave=noise(uv*vec2(197.,107.));
@@ -254,6 +323,14 @@ void main(){
   }else if(material==11){
     sheen*=.11;
     sheen+=vec3(.021,.024,.03)*pow(max(0.,reflected.y),3.);
+  }else if(material==15){
+    // Short, dark fur on the socket gives way to the wet edge of the lid.
+    float rimHair=smoothstep(.005,.071,albedo.r);
+    vec2 tufts=vec2(.268+ (abs(rest.x)-.054)*4.,.39+(.809-rest.y)*4.);
+    vec3 pigment=pow(texture(maskTex,tufts).rgb,vec3(2.2));
+    albedo=mix(albedo*.78,pigment,rimHair*.76);
+    lightMix=ambient+sunlight*direct*slope*.56;
+    sheen*=.059;
   }else if(kind==2){
     float rock=texture(wearTex,plane*.7).r;
     float cap=smoothstep(.51,.72,n.y+.275*(noise(plane*5.)-.5)+.49*(rock-.61));

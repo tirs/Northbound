@@ -1,3 +1,4 @@
+import type { Attention } from '../game/attention'
 import { mat4, quat, vec3 } from 'gl-matrix'
 
 type ChannelPath = 'rotation' | 'translation' | 'scale'
@@ -11,6 +12,7 @@ interface Accessor {
   type: Layout
 }
 interface NodeInfo {
+  name?: string
   children?: number[]
   translation?: number[]
   rotation?: number[]
@@ -59,6 +61,10 @@ const surfaces: Record<string, number> = {
   Snow: 9,
   Hardware: 10,
   'Glazed details': 11,
+  'Kite eyes': 12,
+  'Nose and eyelids': 13,
+  'Tongue and gums': 14,
+  'Eye folds': 15,
 }
 const boneLimit = 52
 const blendTime = 0.14
@@ -219,6 +225,7 @@ export class Model {
   private readonly gl: WebGL2RenderingContext
   private readonly uniforms = new Map<WebGLProgram, ReturnType<typeof uniformBindings>>()
   private readonly nodes: SceneNode[] = []
+  private readonly joints = new Map<string, SceneNode>()
   private readonly skins: Skin[] = []
   private readonly instances: Instance[] = []
   private readonly clips = new Map<string, Clip>()
@@ -241,6 +248,7 @@ export class Model {
       const node = nodes[id]
       node.parent = parent
       this.nodes.push(node)
+      if (node.info.name) this.joints.set(node.info.name, node)
       for (const child of node.info.children ?? []) visit(child, node)
     }
     for (const id of doc.scenes[doc.scene ?? 0].nodes) visit(id)
@@ -398,20 +406,62 @@ export class Model {
     }
   }
 
-  pose(name: string, seconds: number): void {
+  private attend(focus: Attention) {
+    const rotate = (joint: string, yaw: number, elevation: number, tilt = 0) => {
+      const pose = this.joints.get(joint)?.local
+      if (!pose) return
+      const q = pose.rotation
+      quat.rotateZ(q, q, yaw)
+      quat.rotateX(q, q, -elevation)
+      if (tilt) quat.rotateY(q, q, tilt)
+    }
+    // Dampen the authored idle glance while turning to a live sound.
+    if (focus.orient > 0) {
+      for (const name of ['Neck', 'Head']) {
+        const part = this.joints.get(name)
+        if (part) part.local.blendFrom(part.rest, 1 - 0.86 * focus.orient)
+      }
+    }
+    rotate('Neck', focus.headYaw * 0.27, focus.headPitch * 0.23)
+    rotate('Head', focus.headYaw * 0.73, focus.headPitch * 0.77, focus.tilt)
+    for (const side of ['L', 'R']) {
+      const sign = side === 'L' ? -1 : 1
+      rotate('Eye.' + side, focus.horizontal - sign * 0.034, focus.elevation)
+      if (focus.blink > 0) {
+        const lid = this.joints.get('Lid.' + side)?.local.rotation
+        if (lid) {
+          const axis: vec3 = [0.81, sign * 0.583, 0.041]
+          quat.setAxisAngle(this.nextRotation, axis, focus.blink * 0.806)
+          quat.multiply(lid, lid, this.nextRotation)
+        }
+      }
+      rotate('Ear.' + side, -sign * 0.16 * focus.ears, 0.115 * focus.ears)
+    }
+    if (focus.closeJaw > 0) {
+      for (const name of ['Jaw', 'Tongue', 'TongueTip']) {
+        const part = this.joints.get(name)
+        if (!part) continue
+        part.local.blendFrom(part.rest, 1 - focus.closeJaw * (name === 'Jaw' ? 0.944 : 0.997))
+        if (name !== 'Jaw') part.local.translation[1] += 0.008 * focus.closeJaw
+      }
+    }
+  }
+
+  pose(name: string, seconds: number, clock = seconds, focus?: Attention): void {
     const clip = this.clips.get(name)
     if (!clip || !Number.isFinite(seconds)) return
     if (this.active !== clip) {
       if (this.active) {
         for (const node of this.nodes) node.previous.copy(node.local)
-        this.transitionStart = seconds
+        this.transitionStart = clock
       }
       this.active = clip
     }
     const time = clip.duration ? ((seconds % clip.duration) + clip.duration) % clip.duration : 0
     for (const node of this.nodes) node.local.copy(node.rest)
     for (const channel of clip.channels) this.sample(channel, time)
-    const t = (seconds - this.transitionStart) / blendTime
+    if (focus) this.attend(focus)
+    const t = (clock - this.transitionStart) / blendTime
     if (t >= 0 && t < 1) {
       const amount = t * t * (3 - 2 * t)
       for (const node of this.nodes) node.local.blendFrom(node.previous, amount)

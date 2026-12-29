@@ -1,3 +1,4 @@
+import { attention } from '../game/attention'
 import type { SceneViewer } from '../game/viewer'
 import { mat4 } from 'gl-matrix'
 import { Model } from './model'
@@ -34,6 +35,7 @@ export const textures = [
   'bough',
   'wear',
   'sedge',
+  'mask',
 ] as const
 export type Resources = { models: Record<Key, ArrayBuffer> } & Record<
   (typeof textures)[number],
@@ -50,6 +52,7 @@ const imageUnits: Record<(typeof textures)[number], number> = {
   bough: 7,
   wear: 8,
   sedge: 12,
+  mask: 13,
 }
 
 type GL = WebGL2RenderingContext
@@ -319,27 +322,21 @@ export class Renderer {
     if (shot) {
       const ease = clamp(Math.min(shot.elapsed, 2.2 - shot.elapsed) * 3.7)
       facing = shot.from + wrap(bearing(p, shot.pos) - shot.from) * ease
-      actor.pose('Crouch', Math.min(shot.elapsed, 2.195))
+      actor.pose('Crouch', Math.min(shot.elapsed, 2.195), t)
     } else
       actor.pose(
         walking ? (running ? 'Run' : 'Walk') : 'Idle',
         walking ? game.walkCycle * actor.duration(running ? 'Run' : 'Walk') : t,
+        t,
       )
-    const trotting = game.dogSpeed > 0.16 && game.mode === 'play'
-    const action =
-      game.bark > 0
-        ? 'Bark'
-        : trotting
-          ? game.dogSpeed > 1
-            ? 'Trot'
-            : 'Walk'
-          : s.command === 'Track'
-            ? 'Scent'
-            : 'Idle'
-    dog.pose(
-      action,
-      game.bark > 0 ? 1 - game.bark : trotting ? game.dogCycle * (action === 'Walk' ? 1.65 : 0.47) : t,
-    )
+    const action = game.dogAction
+    const sample =
+      action === 'Bark'
+        ? 1 - game.bark
+        : action === 'Walk' || action === 'Trot'
+          ? game.dogCycle * dog.duration(action)
+          : t
+    dog.pose(action, sample, t, attention(t, action, game, view.eye, viewer))
     const list: [Key, mat4][] = [
       ['mara', place(p, Math.PI - facing)],
       ['kite', place(d, Math.PI - s.dogHeading)],
@@ -404,6 +401,7 @@ export class Renderer {
 
     u.int('faceTex', imageUnits.face)
     u.int('coatTex', imageUnits.coat)
+    u.int('maskTex', imageUnits.mask)
     u.int('wearTex', imageUnits.wear)
     const mirror = this.mirror
     const reflect = !low && mirror.ok && p.z > -60

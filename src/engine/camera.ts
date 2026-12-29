@@ -36,9 +36,9 @@ export function camera(game: Expedition, aspect: number, quiet = false, viewer?:
       fov = 0.65
       caption = 'Alaska Range     /     16:42'
     } else if (t < 10) {
-      eye = blend([-0.52, 0.67, -2.83], [-0.42, 0.8, -2.35], u)
-      aim = [1.11, 0.68, -1.18]
-      fov = 0.489
+      eye = blend([-0.6, 0.78, -2.65], [-0.32, 0.85, -1.95], u)
+      aim = [0.96, 0.753, -1.13]
+      fov = 0.415
       caption = 'Mara: Kite? Come here, boy.'
     } else if (t < 13.6) {
       eye = blend([0.48, 1.52, -1.65], [0.15, 1.58, -1.35], u)

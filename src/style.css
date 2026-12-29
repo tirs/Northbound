@@ -872,3 +872,21 @@ h2 {
     display: none;
   }
 }
+#kiteControls {
+  display: flex;
+  align-items: center;
+  gap: clamp(16px, 3.4vw, 52px);
+}
+#callKite {
+  color: var(--amber);
+}
+@media (max-width: 480px) {
+  #viewHeader,
+  #kiteControls {
+    font-size: clamp(11px, 3.2vw, 14px);
+    gap: 8px;
+  }
+  #viewHeader svg {
+    display: none;
+  }
+}
