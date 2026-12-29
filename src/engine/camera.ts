@@ -1,3 +1,4 @@
+import type { SceneViewer } from '../game/viewer'
 import { mat4 } from 'gl-matrix'
 import {
   bearing,
@@ -12,32 +13,49 @@ import {
 type V = [number, number, number]
 const blend = (a: V, b: V, p: number) => a.map((v, i) => mix(v, b[i], p)) as V
 const at = (p: Point, h: number): V => [p.x, height(p.x, p.z) + h, p.z]
-export function camera(game: Expedition, aspect: number, quiet = false) {
+export function camera(game: Expedition, aspect: number, quiet = false, viewer?: SceneViewer) {
   const { state: s, elapsed: t, mode } = game
   let eye: V,
     aim: V,
     fov = 0.87
+  let focusDistance = 0
   let fade = 0,
     caption = ''
-  if (mode === 'intro') {
-    const u = t < 6 ? t / 6 : t < 11 ? (t - 6) / 5 : (t - 11) / 6
-    fade = clamp(1 - Math.min(t, Math.abs(t - 6), Math.abs(t - 11)) * 2.5)
+  if (viewer) {
+    const shot = viewer.view()
+    eye = shot.eye
+    aim = shot.aim
+    fov = shot.fov
+    focusDistance = shot.focusDistance
+  } else if (mode === 'intro') {
+    const u = t < 6 ? t / 6 : t < 10 ? (t - 6) / 4 : t < 13.6 ? (t - 10) / 3.6 : (t - 13.6) / 3.4
+    fade = clamp(1 - Math.min(t, Math.abs(t - 6), Math.abs(t - 10), Math.abs(t - 13.6)) * 2.5)
     if (t < 6) {
-      eye = blend([13, 3.1, 3.9], [7, 2.4, -2], u)
-      aim = [-2, 2.2, -13]
-      fov = 0.72
+      eye = blend([9, 2.5, 1.2], [4.4, 1.38, -4.9], u)
+      aim = [-1, 1.82, -13]
+      fov = 0.65
       caption = 'Alaska Range     /     16:42'
-    } else if (t < 11) {
-      eye = blend([-0.68, 0.42, -3.1], [0.1, 0.75, -2.93], u)
-      aim = [1.45, 0.58, -1.25]
-      fov = 0.57
+    } else if (t < 10) {
+      eye = blend([-0.52, 0.67, -2.83], [-0.42, 0.8, -2.35], u)
+      aim = [1.11, 0.68, -1.18]
+      fov = 0.489
       caption = 'Mara: Kite? Come here, boy.'
+    } else if (t < 13.6) {
+      eye = blend([0.48, 1.52, -1.65], [0.15, 1.58, -1.35], u)
+      aim = [-0.075, 1.56, -0.16]
+      fov = 0.436
+      caption = u > 0.6 ? 'Mara: We need shelter before dark.' : ''
     } else {
-      eye = blend([-3.4, 1.28, 1.45], [0.48, 1.88, 3.65], u)
+      eye = blend([-2.2, 1.32, 2.12], [0.48, 1.88, 3.65], u)
       aim = blend([0.2, 1.22, -1.8], [0.48, 1.4, -1.2], u)
       fov = mix(0.73, 0.87, u)
-      caption = u < 0.68 ? 'Mara: We need shelter before dark.' : ''
+      caption = u < 0.44 ? 'Mara: We need shelter before dark.' : ''
     }
+    if (t >= 6 && t < 13.6)
+      focusDistance =
+        t < 10
+          ? Math.hypot(eye[0] - 0.89, eye[1] - 0.791, eye[2] + 1.145)
+          : Math.hypot(eye[0], eye[1] - 1.58, eye[2] + 0.143)
   } else if (mode === 'ending') {
     eye = [-14 + Math.sin(t * 0.06 + 1.2) * 5.6, 1.8 + t * 0.035, -84 + Math.cos(t * 0.06 + 1.2) * 5.6]
     aim = [-14, 1.08, -85]
@@ -90,5 +108,5 @@ export function camera(game: Expedition, aspect: number, quiet = false) {
   const vp = mat4.perspective(mat4.create(), fov, aspect, 0.045, 380)
   const view = mat4.lookAt(mat4.create(), eye, aim, [0, 1, 0])
   mat4.multiply(vp, vp, view)
-  return { eye, viewProjection: vp, fade, caption, fov }
+  return { eye, viewProjection: vp, fade, caption, fov, focusDistance }
 }

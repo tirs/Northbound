@@ -72,11 +72,12 @@
           <button id="newGame" class="primary">
             New game <svg><use href="#arrow" /></svg>
           </button>
+          <button id="viewScenes">Scene viewer</button>
           <button id="how">Controls</button>
           <button id="options">Settings</button>
         </nav>
       </section>
-      <div id="edition">Opening build <i></i> v0.1.0</div>
+      <div id="edition">Opening build <i></i> v0.2.0</div>
     </main>
     <div id="utilities">
       <button id="sound" class="icon" aria-label="Mute sound">
@@ -88,7 +89,7 @@
     </div>
     <div id="loading" hidden>
       <svg class="ridge"><use href="#peaks" /></svg><span id="loadText">Loading Glacial Lake</span
-      ><progress max="10" id="progress" value="0"></progress>
+      ><progress max="17" id="progress" value="0"></progress>
     </div>
     <div id="intro" hidden>
       <div id="letterbox"></div>
@@ -137,6 +138,21 @@
       <p id="speech" role="status"></p>
       <div id="frost"></div>
     </div>
+    <section id="viewer" hidden aria-label="Scene viewer">
+      <div id="viewHeader">
+        <button id="exitViewer">
+          <svg><use href="#back" /></svg> Back
+        </button>
+        <span id="viewHint">Drag to orbit</span>
+        <button id="saveFrame">Save image</button>
+      </div>
+      <div id="viewBar">
+        <div id="subjects" role="group" aria-label="Select subject"></div>
+        <label
+          >Zoom <input aria-label="Zoom" id="zoom" type="range" min="62" max="186" value="100"
+        /></label>
+      </div>
+    </section>
     <div id="curtain" hidden></div>
     <div id="modal" hidden>
       <section id="dialog" role="dialog" aria-modal="true" aria-labelledby="panelTitle">

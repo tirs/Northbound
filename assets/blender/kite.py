@@ -1,14 +1,17 @@
 """Generate Kite's skinned mesh, rescue vest and in-place animation library with Blender 5.3."""
 
 import itertools
+import json
 import math
 import random
+import struct
 from math import acos, atan2, cos, exp, hypot, pi, sin
 from pathlib import Path
 from random import random as rand
 from random import uniform
 
 import bpy
+import numpy as np
 from mathutils import Vector
 
 random.seed(831)
@@ -29,6 +32,8 @@ scene.view_settings.look = "AgX - Medium High Contrast"
 verts, colors, weights, faces, surfaces = [], [], [], [], []
 bones = {}
 coat_normals = {}
+regions = []
+region = "trunk"
 
 
 def clamp(x, lo=0, hi=1):
@@ -59,6 +64,7 @@ def blend(a, b, t):
 
 def vertex(p, col, influence):
     verts.append(Vector(p))
+    regions.append(region)
     colors.append(col)
     weights.append({influence: 1} if isinstance(influence, str) else influence)
     return len(verts) - 1
@@ -66,7 +72,7 @@ def vertex(p, col, influence):
 
 def face(ids, material=0):
     faces.append(ids)
-    surfaces.append(material)
+    surfaces.append(3 if material == 0 and region == "harness" else material)
 
 
 def interpolate(h, nodes):
@@ -153,10 +159,10 @@ def bead(pos, radii, col, skin, n=12, m=7, material=0, tilt=0):
     return inds
 
 
-def fur(rings, samples, size, flow, exclude=None, depth=0.48):
-    """Follow the coat with tapered, color-matched guard hairs and larger locks."""
+def fur(rings, samples, size, flow, exclude=None, depth=0.29):
+    """Groom feathering along the surface and pin each lock to the surrounding skin."""
     n = len(rings[0])
-    for _ in range(samples):
+    for sample in range(samples):
         i = random.randrange(len(rings) - 1)
         j = random.randrange(n)
         a, b = rand(), rand()
@@ -168,29 +174,52 @@ def fur(rings, samples, size, flow, exclude=None, depth=0.48):
         p = bilinear(verts)
         if exclude and exclude(p):
             continue
-        du = verts[ids[1]] - verts[ids[0]]
-        dv = verts[ids[2]] - verts[ids[0]]
+        du = verts[rings[i][(j + 1) % n]] - verts[rings[i][j - 2]]
+        dv = verts[rings[min(i + 2, len(rings) - 1)][j]] - verts[rings[max(0, i - 1)][j]]
         normal = du.cross(dv).normalized()
-        direction = flow(p, i) if callable(flow) else flow
-        length = size * uniform(0.43, 1.4)
-        wave = Vector((uniform(-0.13, 0.13), uniform(-0.10, 0.10), uniform(-0.16, 0.16)))
-        d = Vector(direction).normalized() + wave
-        d = (d - normal * d.dot(normal) + normal * uniform(0.15, depth)).normalized()
-        w = d.cross(normal).normalized() * length * uniform(0.034, 0.127)
-        c = bilinear(colors) * uniform(0.79, 1.1)
-        influence = weights[ids[(2 if b > 0.5 else 0) + (1 if a > 0.5 else 0)]]
-        root = p - normal * 0.0008
-        # Transfer the coat normal so that each tuft catches the same light as its root.
-        root_normal = (normal - d * 0.13).normalized()
-        for offset in range(3):
-            coat_normals[len(verts) + offset] = root_normal
-        face(
-            (
-                vertex(root - w, c * 0.91, influence),
-                vertex(root + w, c, influence),
-                vertex(root + d * length, c * uniform(1, 1.18), influence),
-            )
-        )
+        if normal.length < 0.95:
+            continue
+        direction = Vector(flow(p, i) if callable(flow) else flow).normalized()
+        clump = 0.065 * sin(p.y * 194 + 3 * sin(p.z * 50)) + 0.048 * sin(p.x * 211 + 24 * p.z)
+        fine = sample % 4 == 0
+        wave = Vector((uniform(-0.08, 0.08) + clump, uniform(-0.05, 0.05), uniform(-0.1, 0.10)))
+        comb = direction + wave
+        tangent = comb - normal * comb.dot(normal)
+        if tangent.length < 0.055:
+            continue
+        tangent.normalize()
+        length = size * (0.57 + 0.63 * rand()) * (1 + 1.1 * clump)
+        if fine:
+            length *= 1.1
+        width = length * (uniform(0.008, 0.019) if fine else uniform(0.019, 0.054))
+        lift = length * uniform(0.08, depth)
+        w = tangent.cross(normal).normalized() * width
+        c = bilinear(colors) * uniform(0.76, 1.13)
+        influence = {}
+        for index, coef in zip(ids, ((1 - a) * (1 - b), a * (1 - b), (1 - a) * b, a * b)):
+            for name, weight in weights[index].items():
+                influence[name] = influence.get(name, 0) + weight * coef
+        root = p - normal * min(0.0012, length * 0.04)
+        part = w * uniform(-0.93, 0.93)
+        bend = root + tangent * (0.54 * length) + normal * lift * 0.82 + part
+        tip = root + tangent * length + normal * lift + part * 1.7 - Vector((0, 0, length**2 * 2))
+        root_normal = (normal - tangent * 0.12).normalized()
+        tip_normal = (normal + tangent * 0.19 + wave * 0.68).normalized()
+        base = len(verts)
+        vertex(root - w, c * 0.94, influence)
+        vertex(root + w, c * 0.87, influence)
+        if fine:
+            vertex(tip, c * uniform(0.94, 1.17), influence)
+            face((base, base + 1, base + 2))
+        else:
+            vertex(bend - w * 0.54, c * 0.99, influence)
+            vertex(bend + w * 0.54, c * 0.96, influence)
+            vertex(tip, c * uniform(1, 1.16), influence)
+            face((base, base + 1, base + 3, base + 2))
+            face((base + 2, base + 3, base + 4))
+        for index in range(base, len(verts)):
+            fraction = (index - base) / (len(verts) - 1 - base)
+            coat_normals[index] = mix(root_normal, tip_normal, fraction).normalized()
 
 
 torso = [
@@ -233,8 +262,9 @@ def saddle(q, a, i):
     ) * uniform(0.93, 1.05)
 
 
-r = loft(torso, 30, saddle, spine, vertical=True, jitter=0.015)
-fur(r, 2300, 0.035, (0, 0.9, -0.53), lambda p: -0.31 < p.y < 0.085 and p.z > 0.399)
+r = loft(torso, 48, saddle, spine, vertical=True, jitter=0.015)
+fur(r, 6050, 0.046, (0, 0.94, -0.6), lambda p: -0.33 < p.y < 0.085 and p.z > 0.399)
+region = "ruff"
 ruff = [
     (0, -0.204, 0.485, 0.098, 0.101),
     (0, -0.253, 0.522, 0.139, 0.148),
@@ -274,172 +304,448 @@ def mantle(q, a, i):
     ) * uniform(0.91, 1.06)
 
 
-ruff_rings = loft(ruff, 32, mantle, ruff_weight, jitter=0.034)
-fur(ruff_rings, 2550, 0.040, (0, 0.47, -1), depth=0.41)
+ruff_rings = loft(ruff, 48, mantle, ruff_weight, jitter=0.009)
+fur(ruff_rings, 8030, 0.054, lambda p, i: (0, 0.8, -0.90 + 0.26 * smooth(p.z, 0.615, 0.772)), depth=0.275)
 
 
-def head_pattern(q, a, i):
-    d = abs(q.x)
-    mask = sin(a) + uniform(-0.09, 0.09)
+region = "face"
+# Transverse contours retain the stop, tapered nasal bridge and rounded masseter.
+# Each row records distance from the origin, chin, cheekbone, crown and lateral width.
+head_stations = [
+    (0.368, 0.714, 0.750, 0.789, 0.032),
+    (0.394, 0.691, 0.753, 0.823, 0.066),
+    (0.412, 0.677, 0.757, 0.844, 0.088),
+    (0.437, 0.665, 0.755, 0.857, 0.104),
+    (0.458, 0.657, 0.754, 0.861, 0.109),
+    (0.478, 0.650, 0.750, 0.863, 0.111),
+    (0.495, 0.646, 0.749, 0.861, 0.113),
+    (0.512, 0.648, 0.747, 0.854, 0.111),
+    (0.530, 0.654, 0.743, 0.847, 0.108),
+    (0.548, 0.659, 0.740, 0.837, 0.100),
+    (0.561, 0.669, 0.738, 0.826, 0.092),
+    (0.574, 0.679, 0.736, 0.813, 0.081),
+    (0.585, 0.684, 0.735, 0.799, 0.071),
+    (0.594, 0.688, 0.733, 0.787, 0.064),
+    (0.602, 0.691, 0.733, 0.780, 0.058),
+    (0.612, 0.692, 0.731, 0.776, 0.054),
+    (0.624, 0.692, 0.729, 0.772, 0.050),
+    (0.636, 0.691, 0.728, 0.768, 0.048),
+    (0.651, 0.688, 0.727, 0.764, 0.0465),
+    (0.665, 0.687, 0.726, 0.762, 0.045),
+    (0.678, 0.685, 0.726, 0.761, 0.0435),
+    (0.690, 0.682, 0.724, 0.760, 0.0415),
+    (0.700, 0.682, 0.721, 0.756, 0.039),
+    (0.708, 0.683, 0.717, 0.749, 0.035),
+    (0.714, 0.685, 0.714, 0.741, 0.028),
+    (0.719, 0.689, 0.710, 0.728, 0.019),
+    (0.721, 0.697, 0.709, 0.714, 0.008),
+]
+
+
+def mask(q, a, i):
+    x, y, z = abs(q.x), -q.y, q.z
+    fleck = 0.0013 * sin(78 * z + 415 * y) + uniform(-0.0014, 0.0014)
+    line = 0.745 + (0.489 - y) * 0.137 + 0.025 * smooth(y, 0.547, 0.619)
+    above = z - line + fleck
     c = interpolate(
-        mask,
+        above,
         [
-            (-1, cream),
-            (-0.42, snow),
-            (-0.24, cream),
-            (-0.12, oat),
-            (0.015, ash),
-            (0.14, black),
-            (0.64, coal),
-            (1, black),
+            (-0.073, oat),
+            (-0.05, cream),
+            (-0.021, snow),
+            (-0.006, cream),
+            (0.007, frost),
+            (0.017, ash),
+            (0.027, black),
+            (0.067, coal),
+            (0.12, black),
         ],
     )
-    blaze = (1 - smooth(d, 0.008, 0.019)) * smooth(-q.y, 0.538, 0.595)
-    cheeks = smooth(-q.y, 0.554, 0.621) * smooth(0.768 - q.z, -0.005, 0.022)
-    return mix(c, snow, max(blaze, cheeks)) * uniform(0.94, 1.04)
-
-
-head = [
-    (0, -0.388, 0.750, 0.033, 0.045),
-    (0, -0.416, 0.758, 0.074, 0.079),
-    (0, -0.445, 0.761, 0.099, 0.093),
-    (0, -0.472, 0.762, 0.108, 0.102),
-    (0, -0.50, 0.763, 0.112, 0.103),
-    (0, -0.525, 0.76, 0.109, 0.101),
-    (0, -0.545, 0.755, 0.102, 0.096),
-    (0, -0.564, 0.754, 0.091, 0.084),
-    (0, -0.58, 0.747, 0.081, 0.074),
-    (0, -0.595, 0.742, 0.071, 0.061),
-    (0, -0.61, 0.735, 0.058, 0.049),
-    (0, -0.628, 0.732, 0.045, 0.039),
-]
-h = loft(head, 40, head_pattern, skull, vertical=True, jitter=0.01)
-fur(h, 1800, 0.022, (0, 1, -0.45), lambda p: p.y < -0.562)
-bridge = [
-    (0, -0.546, 0.74, 0.070, 0.056),
-    (0, -0.583, 0.742, 0.065, 0.05),
-    (0, -0.608, 0.735, 0.060, 0.043),
-    (0, -0.628, 0.732, 0.053, 0.036),
-    (0, -0.654, 0.728, 0.049, 0.035),
-    (0, -0.68, 0.725, 0.047, 0.034),
-    (0, -0.701, 0.722, 0.042, 0.031),
-    (0, -0.711, 0.723, 0.034, 0.024),
-    (0, -0.718, 0.725, 0.025, 0.017),
-]
-
-
-def muzzle(q, a, i):
-    return interpolate(
-        sin(a), [(-1, black), (-0.82, coal), (-0.69, cream), (0.25, snow), (0.83, oat), (1, frost)]
+    blaze = smooth(y, 0.480, 0.616) * smooth(
+        x, 0.031 - 0.009 * smooth(z, 0.772, 0.83), 0.010 - 0.008 * smooth(z, 0.77, 0.85)
     )
+    c = mix(c, cream, blaze)
+    brow = math.exp(-(((x - 0.063) / 0.019) ** 2 + ((y - 0.575) / 0.021) ** 2 + ((z - 0.79) / 0.012) ** 2))
+    c = mix(c, oat, brow)
+    if y > 0.578:
+        scuff = smooth(y, 0.578, 0.617)
+        bridge = interpolate(
+            sin(a),
+            [
+                (-1, coal),
+                (-0.94, black),
+                (-0.87, cream),
+                (-0.5, snow),
+                (0.29, cream),
+                (0.76, oat),
+                (0.96, frost),
+                (1, silver),
+            ],
+        )
+        c = mix(c, bridge, scuff)
+    c = mix(c, black, smooth(y, 0.47, 0.398))
+    return c * uniform(0.94, 1.04)
 
 
-loft(bridge, 24, muzzle, skull, vertical=True)
-loft(
+def add_section(grid, ring, material=0):
+    if grid:
+        prev = grid[-1]
+        for j in range(len(ring)):
+            face((prev[j - 1], prev[j], ring[j], ring[j - 1]), material)
+    grid.append(ring)
+
+
+head = []
+for i, (y, bottom, middle, top, width) in enumerate(head_stations):
+    ring = []
+    for j in range(72):
+        a = 2 * pi * j / 72
+        h = sin(a)
+        x = width * math.copysign(abs(cos(a)) ** mix(0.88, 0.76, smooth(y, 0.61, 0.674)), cos(a))
+        z = middle + (top - middle) * h if h > 0 else middle + (middle - bottom) * h
+        x *= 1 - 0.093 * smooth(y, 0.594, 0.663) * smooth(h, -0.03, 0.61)
+        q = Vector((x, -y, z))
+        socket = exp(
+            -(((abs(x) - 0.052) / 0.025) ** 2 + ((y - 0.586) / 0.032) ** 2 + ((z - 0.766) / 0.015) ** 2)
+        )
+        q.x -= math.copysign(0.006 * socket, x)
+        q.y += 0.007 * socket
+        q.x *= 1 + 0.006 * sin(87 * y + 31 * z)
+        q.y -= 0.009 * exp(
+            -(((abs(x) - 0.054) / 0.026) ** 2 + ((y - 0.57) / 0.034) ** 2 + ((z - 0.788) / 0.012) ** 2)
+        )
+        ring.append(vertex(q, mask(q, a, i), skull))
+    add_section(head, ring)
+face(head[0][::-1])
+face(head[-1])
+
+
+def guard_flow(p, i):
+    return (p.x * 2.3, 1, -0.42 + 0.58 * smooth(p.z, 0.742, 0.82))
+
+
+def no_fur(p):
+    return (
+        abs(p.x) > 0.033 and ((p.y + 0.581) / 0.026) ** 2 + ((p.z - 0.767) / 0.014) ** 2 < 1
+    ) or p.y < -0.63
+
+
+fur(head[:18], 7850, 0.022, guard_flow, no_fur, 0.245)
+fur(head[15:], 2300, 0.008, (0.05, 1, -0.23), lambda p: p.z < 0.702, 0.21)
+
+region = "chin"
+chin = loft(
     [
-        (0, -0.55, 0.682, 0.062, 0.036),
-        (0, -0.594, 0.678, 0.051, 0.026),
-        (0, -0.632, 0.675, 0.044, 0.022),
-        (0, -0.662, 0.676, 0.040, 0.019),
-        (0, -0.687, 0.679, 0.035, 0.016),
-        (0, -0.698, 0.681, 0.027, 0.012),
-        (0, -0.704, 0.684, 0.014, 0.006),
+        (0, -0.507, 0.681, 0.064, 0.037),
+        (0, -0.542, 0.681, 0.064, 0.036),
+        (0, -0.566, 0.679, 0.06, 0.032),
+        (0, -0.591, 0.678, 0.052, 0.025),
+        (0, -0.612, 0.678, 0.045, 0.021),
+        (0, -0.638, 0.675, 0.041, 0.019),
+        (0, -0.658, 0.673, 0.039, 0.016),
+        (0, -0.68, 0.671, 0.036, 0.015),
+        (0, -0.69, 0.672, 0.032, 0.014),
+        (0, -0.699, 0.674, 0.026, 0.012),
+        (0, -0.704, 0.676, 0.016, 0.009),
+        (0, -0.708, 0.677, 0.008, 0.004),
     ],
-    18,
-    lambda p, a, i: coal if sin(a) > 0.24 else cream,
+    30,
+    lambda p, a, i: interpolate(sin(a), [(-1, cream), (0.12, oat), (0.32, black), (0.6, coal), (1, ink)]),
     jaw,
     vertical=True,
 )
-bead((0, -0.625, 0.697), (0.047, 0.071, 0.020), color("241720"), jaw)
-bead((0, -0.685, 0.691), (0.027, 0.035, 0.009), color("b86160"), jaw)
-bead((0, -0.712, 0.732), (0.035, 0.023, 0.024), color("242529"), skull, 20, 10, 0)
-tube([(0, -0.734, 0.73), (0, -0.73, 0.72), (0, -0.719, 0.708), (0, -0.715, 0.704)], 0.0013, coal, skull)
+fur(chin, 640, 0.009, (0.1, 1, -0.2), lambda p: p.z > 0.675, 0.20)
+
+region = "features"
+bead((0, -0.612, 0.689), (0.037, 0.071, 0.009), color("291d24"), jaw, 18, 10, 2)
+bead((0, -0.648, 0.687), (0.031, 0.048, 0.007), color("743b41"), jaw, 18, 9, 2)
+
+
+# Soft triangular nose leather. The alar grooves curl towards the central philtrum.
+def nose_height(x, z):
+    b = (z - 0.738) / 0.021
+    a = x / (0.032 * (1 + 0.22 * b))
+    r = a * a + b * b
+    groove = 0.00145 * exp(-((x / 0.0019) ** 2)) * smooth(z, 0.75, 0.73)
+    inset = 0.002 * exp(-(((abs(x) - 0.015) / 0.008) ** 2 + ((z - 0.738) / 0.005) ** 2))
+    return 0.717 + 0.023 * max(0, 1 - r) ** 0.45 - groove - inset
+
+
+leather = []
+for y, w, h in [(0.693, 0.019, 0.012), (0.699, 0.025, 0.016), (0.707, 0.029, 0.019), (0.717, 0.032, 0.021)]:
+    ring = []
+    for j in range(64):
+        a = j * pi / 32
+        x = w * cos(a) * (1 + 0.22 * sin(a))
+        v = 0.738 + h * sin(a)
+        ring.append(vertex((x, -y, v), color("27252a") * uniform(0.81, 1.16), skull))
+    add_section(leather, ring, 2)
+
+for i in range(1, 19):
+    r = cos(i * pi / 36)
+    ring = []
+    for j in range(64):
+        a = j * pi / 32
+        v = 0.738 + 0.021 * sin(a) * r
+        x = 0.032 * cos(a) * r * (1 + 0.22 * sin(a) * r)
+        y = nose_height(x, v)
+        pore = uniform(-0.00018, 0.00018)
+        shade = uniform(0.77, 1.12) * mix(0.46, 1.24, smooth(v, 0.717, 0.752))
+        ring.append(vertex((x, -y + pore, v), color("29262a") * shade, skull))
+    add_section(leather, ring, 2)
+tube(
+    [
+        (0, -0.7395, 0.738),
+        (0, -0.7383, 0.733),
+        (0, -0.734, 0.725),
+        (0, -0.726, 0.717),
+        (0, -0.7233, 0.711),
+        (0, -0.7234, 0.701),
+        (0, -0.721, 0.694),
+        (0, -0.716, 0.687),
+    ],
+    0.00095,
+    color("151317"),
+    skull,
+    7,
+    2,
+)
+
 for sign, name in [(-1, "L"), (1, "R")]:
+    nostril = []
+    for radius in (1.13, 1, 0.89, 0.76, 0.56, 0.37, 0.15, 0.01):
+        ring = []
+        for j in range(28):
+            a = j * pi / 14
+            u = cos(a)
+            x = 0.0155 + radius * 0.0098 * u
+            z = 0.737 + radius * 0.0057 * sin(a) * (1 - 0.39 * u) + 0.0021 * cos(a - 0.31) * radius
+            y = nose_height(x, z) + 0.00059 + 0.0011 * exp(-(((radius - 0.94) / 0.16) ** 2))
+            tone = interpolate(
+                radius,
+                [
+                    (0, color("030305")),
+                    (0.78, color("07070a")),
+                    (0.9, coal),
+                    (1.05, rubber),
+                    (1.13, color("232426")),
+                ],
+            )
+            ring.append(vertex((sign * x, -y, z), tone, skull))
+        add_section(nostril, ring, 2)
+    tube(
+        [
+            (sign * x, -nose_height(x, z) - 0.00042, z)
+            for x, z in [
+                (0.015, 0.733),
+                (0.018, 0.731),
+                (0.021, 0.731),
+                (0.025, 0.7335),
+                (0.028, 0.736),
+                (0.03, 0.739),
+            ]
+        ],
+        0.0009,
+        color("0f0f15"),
+        skull,
+        7,
+        2,
+    )
+    # Dark lip pigment follows the edge of the upper jaw and narrows towards the nose.
+    lip = [
+        (0.056, -0.552, 0.699, 0.0009),
+        (0.057, -0.574, 0.696, 0.0019),
+        (0.052, -0.590, 0.693, 0.0027),
+        (0.045, -0.601, 0.691, 0.0031),
+        (0.038, -0.617, 0.69, 0.0033),
+        (0.031, -0.633, 0.689, 0.004),
+        (0.029, -0.651, 0.687, 0.0041),
+        (0.025, -0.672, 0.684, 0.004),
+        (0.022, -0.689, 0.682, 0.0035),
+        (0.018, -0.704, 0.682, 0.003),
+        (0.012, -0.714, 0.684, 0.0024),
+        (0.001, -0.717, 0.687, 0.0015),
+    ]
+    loft([(sign * x, y, z, w * 1.46, w) for x, y, z, w in lip], 10, ink, skull, material=2)
+    for k in range(10):
+        y = uniform(-0.685, -0.64)
+        z = uniform(0.708, 0.727)
+        x = (0.046 + (y + 0.655) * 0.091) * (1 - 0.5 * ((z - 0.727) / 0.043) ** 2)
+        bead((sign * x, y, z), (0.0008, 0.0011, 0.00073), frost, skull, 6, 3, 2)
+        if k % 2 == 1:
+            length = uniform(0.018, 0.036)
+            points = [
+                (sign * (x - 0.004), y, z, 0.00016, 0.00016),
+                (sign * (x + length * 0.5), y + length * 0.28, z - length * 0.22, 0.00012, 0.00012),
+                (sign * (x + length), y + length * 0.72, z - length * 0.64, 0.00004, 0.00004),
+            ]
+            loft(points, 4, oat, skull, axis=Vector((0, 0, 1)), material=2)
+
+    # The iris is recessed into an almond-shaped dark rim, never a floating sphere.
+    center = Vector((sign * 0.051, -0.585, 0.767))
+    tangent = Vector((sign * 0.805, 0.593, 0.137)).normalized()
+    outward = Vector((sign * 0.595, -0.804, -0.028)).normalized()
+    up = outward.cross(tangent) * sign
+    up.normalize()
+    blink = bone("Lid." + name, center - outward * 0.01 + up * 0.011, skull)
+    eye = []
+    for radius in (
+        2.1,
+        1.68,
+        1.38,
+        1.21,
+        1.11,
+        1.02,
+        0.96,
+        0.88,
+        0.75,
+        0.6,
+        0.50,
+        0.39,
+        0.29,
+        0.18,
+        0.08,
+        0.001,
+    ):
+        ring = []
+        for j in range(40):
+            a = 2 * pi * j / 40
+            x = 0.0160 * cos(a) * radius
+            z = (0.0114 if sin(a) >= 0 else 0.0095) * sin(a) * radius * (1 - 0.27 * cos(a) ** 2)
+            h = interpolate(
+                radius,
+                [
+                    (0, 0.0094),
+                    (0.7, 0.0080),
+                    (0.99, 0.0059),
+                    (1.14, 0.0059),
+                    (1.28, 0.0023),
+                    (1.66, -0.006),
+                    (2.1, -0.016),
+                ],
+            )
+            p = center + x * tangent + z * up + h * outward
+            if radius <= 1:
+                r = hypot(x + 0.0013, z + 0.00035)
+                c = interpolate(
+                    r,
+                    [
+                        (0, color("060608")),
+                        (0.0058, color("07070a")),
+                        (0.0063, color("945825")),
+                        (0.0072, color("a66b32")),
+                        (0.0086, color("805125")),
+                        (0.0102, color("321f15")),
+                        (0.012, color("150f0c")),
+                        (0.016, color("251e1f")),
+                    ],
+                )
+                c *= mix(0.74, 1.31, smooth(z, 0.005, -0.003)) * uniform(0.86, 1.14)
+            else:
+                c = interpolate(
+                    radius,
+                    [
+                        (1, color("08080a")),
+                        (1.17, color("151316")),
+                        (1.31, black),
+                        (1.63, black),
+                        (2.1, ash if z < 0 else black),
+                    ],
+                )
+            ring.append(vertex(p, c, skull))
+        add_section(eye, ring, 1 if radius <= 1 else 2)
+    reflected = center + up * 0.003 - tangent * 0.003 + outward * 0.00924
+    bead(reflected, (0.0021, 0.00166, 0.00153), color("f7f9ff"), skull, 8, 4, 1)
+    # Hide lid edges under the brow fold and narrow the opening on blinks.
+    lids = []
+    for i in range(6):
+        ring = []
+        t = i / 5
+        for j in range(21):
+            a = j * pi / 20
+            point = center + tangent * (0.0192 * cos(a)) + up * (0.0108 * sin(a) + t * 0.01)
+            point += outward * (0.0071 - 0.016 * t - 0.011 * abs(cos(a)) ** 1.6)
+            ring.append(vertex(point, mix(ink, black, t), blend(skull, blink, (1 - t) * sin(a) ** 0.5)))
+        if lids:
+            for j in range(20):
+                face((lids[-1][j], lids[-1][j + 1], ring[j + 1], ring[j]), 2)
+        lids.append(ring)
+    region = "cheek"
+    cheek_start = len(verts)
+    cheek = loft(
+        [
+            (sign * 0.081, -0.469, 0.728, 0.018, 0.021),
+            (sign * 0.083, -0.501, 0.725, 0.030, 0.043),
+            (sign * 0.08, -0.527, 0.727, 0.028, 0.043),
+            (sign * 0.073, -0.55, 0.73, 0.025, 0.035),
+            (sign * 0.063, -0.570, 0.736, 0.019, 0.026),
+            (sign * 0.055, -0.59, 0.74, 0.008, 0.014),
+        ],
+        24,
+        lambda p, a, i: interpolate(
+            p.z, [(0.675, oat), (0.710, cream), (0.742, snow), (0.76, frost), (0.771, ash)]
+        ),
+        skull,
+    )
+    fur(cheek, 1400, 0.031, (sign * 0.28, 1, -0.32), depth=0.215)
+
+    # Blend the normals from the skin out through the soft cheek tufts.
+    for index in range(cheek_start, len(verts)):
+        p = verts[index]
+        coat_normals[index] = Vector((sign, (p.y + 0.472) * 7.2, (p.z - 0.731) * 9)).normalized()
+
+    region = "ear"
     ear = bone("Ear." + name, (sign * 0.068, -0.465, 0.814), skull)
     ear_rows = [
-        (sign * x, y, z, w, h)
-        for x, y, z, w, h in [
-            (0.062, -0.461, 0.795, 0.054, 0.043),
-            (0.067, -0.461, 0.823, 0.054, 0.036),
-            (0.073, -0.456, 0.852, 0.049, 0.031),
-            (0.078, -0.453, 0.878, 0.040, 0.025),
-            (0.085, -0.449, 0.903, 0.03, 0.020),
-            (0.091, -0.446, 0.926, 0.018, 0.013),
-            (0.096, -0.442, 0.945, 0.007, 0.008),
-            (0.097, -0.441, 0.949, 0.003, 0.004),
-        ]
+        (0.06, -0.464, 0.779, 0.039, 0.038),
+        (0.062, -0.463, 0.801, 0.056, 0.041),
+        (0.064, -0.46, 0.821, 0.054, 0.039),
+        (0.068, -0.459, 0.841, 0.055, 0.035),
+        (0.071, -0.457, 0.86, 0.05, 0.033),
+        (0.073, -0.454, 0.877, 0.043, 0.028),
+        (0.075, -0.453, 0.892, 0.034, 0.021),
+        (0.077, -0.452, 0.907, 0.026, 0.017),
+        (0.079, -0.453, 0.921, 0.017, 0.013),
+        (0.080, -0.454, 0.931, 0.009, 0.009),
+        (0.081, -0.455, 0.934, 0.002, 0.004),
     ]
-
-    def ear_color(q, a, i):
-        return (
-            interpolate(
+    ears = []
+    for i, (x, y, z, w, h) in enumerate(ear_rows):
+        ring = []
+        for j in range(32):
+            a = j * pi / 16
+            u = cos(a)
+            bowl = 0.026 * exp(-(((z - 0.868) / 0.046) ** 2)) * smooth(-sin(a), 0.46, 0.96)
+            point = Vector(
+                (
+                    sign * (x - 0.007) + w * u * 0.91,
+                    y + h * sin(a) + 0.36 * sign * u * w + bowl - 0.013 * smooth(z, 0.821, 0.914),
+                    z,
+                )
+            )
+            c = interpolate(
                 -sin(a),
                 [
                     (-1, black),
-                    (-0.1, coal),
-                    (0.41, black),
-                    (0.56, cream),
-                    (0.77, oat),
-                    (0.9, color("896e67")),
-                    (1, color("4f3938")),
+                    (-0.49, coal),
+                    (0.43, coal),
+                    (0.58, frost),
+                    (0.71, cream),
+                    (0.8, oat),
+                    (0.93, color("8e7367")),
+                    (1, color("3a2d29")),
                 ],
             )
-            if i < 6
-            else coal
-        )
+            c = mix(c, black, smooth(z, 0.905, 0.936))
+            ring.append(vertex(point, c, ear))
+        add_section(ears, ring)
+    face(ears[-1])
+    fur(ears, 1910, 0.013, (-sign * 0.26, -0.03, 1), lambda p: p.z > 0.92, 0.19)
+    fur(ears, 680, 0.021, (-sign * 0.21, -0.37, 1), lambda p: p.y > -0.470 or p.z > 0.904, 0.25)
+    region = "features"
 
-    ears = loft(ear_rows, 22, ear_color, ear, jitter=0.01)
-    fur(ears, 460, 0.015, (0, -0.25, 1), lambda p: p.z > 0.919)
-    bead((sign * 0.016, -0.729, 0.733), (0.009, 0.005, 0.0057), color("060608"), skull, tilt=sign * 0.23)
-    tilt = sign * 0.69
-    bead((sign * 0.059, -0.59, 0.769), (0.023, 0.009, 0.014), coal, skull, 16, 8, tilt=tilt)
-    bead((sign * 0.060, -0.594, 0.769), (0.016, 0.009, 0.0109), color("362111"), skull, 16, 8, 1, tilt)
-    bead((sign * 0.062, -0.597, 0.769), (0.010, 0.0076, 0.0097), color("986125"), skull, 16, 8, 1, tilt)
-    bead((sign * 0.063, -0.599, 0.769), (0.008, 0.0075, 0.0085), color("090706"), skull, 14, 7, 1, tilt)
-    bead((sign * 0.064 - 0.003, -0.606, 0.773), (0.0027, 0.002, 0.002), snow, skull, 7, 4, 1)
-    brow = loft(
-        [
-            (sign * 0.082, -0.551, 0.794, 0.009, 0.004),
-            (sign * 0.069, -0.572, 0.796, 0.016, 0.008),
-            (sign * 0.059, -0.585, 0.794, 0.015, 0.007),
-            (sign * 0.047, -0.596, 0.787, 0.005, 0.003),
-        ],
-        14,
-        color("d7ba91"),
-        skull,
-    )
-    fur(brow, 145, 0.011, (0, 1, 0.3))
-    cheek = loft(
-        [
-            (sign * 0.092, -0.489, 0.728, 0.020, 0.036),
-            (sign * 0.089, -0.516, 0.730, 0.025, 0.042),
-            (sign * 0.084, -0.548, 0.733, 0.022, 0.039),
-            (sign * 0.073, -0.573, 0.738, 0.016, 0.027),
-            (sign * 0.064, -0.59, 0.741, 0.007, 0.014),
-        ],
-        16,
-        cream,
-        skull,
-    )
-    fur(cheek, 220, 0.028, (sign * 0.4, 1, -0.34), depth=0.65)
-    for k in range(8):
-        y = uniform(-0.685, -0.638)
-        z = uniform(0.71, 0.733)
-        bead((sign * (0.046 + (y + 0.68) * 0.12), y, z), (0.0016, 0.0021, 0.0014), ash, skull, 5, 3)
-    tube(
-        [
-            (sign * 0.035, -0.68, 0.702),
-            (sign * 0.042, -0.664, 0.701),
-            (sign * 0.047, -0.645, 0.703),
-            (sign * 0.054, -0.614, 0.699),
-            (sign * 0.063, -0.59, 0.702),
-            (sign * 0.071, -0.575, 0.710),
-        ],
-        0.0026,
-        coal,
-        skull,
-    )
 
+region = "leg"
 leg_bones = []
 for s, side in [(-1, "L"), (1, "R")]:
     for rear in (False, True):
@@ -539,9 +845,9 @@ for s, side in [(-1, "L"), (1, "R")]:
         sections = loft(
             [(x, y, z, w, r) for y, z, w, r in shape], 19, leg_color, leg_weight, axis=left, jitter=0.018
         )
-        fur(sections, 960, 0.026 if rear else 0.021, (0, 0.29, -0.94), lambda p: p.z < 0.08)
+        fur(sections, 1690, 0.031 if rear else 0.023, (0, 0.38, -0.94), lambda p: p.z < 0.05)
         if rear:
-            fur(sections, 660, 0.046, (0, 0.68, -0.96), lambda p: p.y < 0.335 or p.z < 0.21 or p.z > 0.51)
+            fur(sections, 1050, 0.062, (0, 0.68, -0.96), lambda p: p.y < 0.335 or p.z < 0.21 or p.z > 0.51)
 
         y = pivots[-1][0]
         pad = loft(
@@ -558,6 +864,7 @@ for s, side in [(-1, "L"), (1, "R")]:
             limb[3],
             vertical=True,
         )
+        fur(pad, 330, 0.016, (0, -0.42, -0.92), lambda p: p.z < 0.02, 0.19)
         for k in range(4):
             px = x + (k - 1.5) * 0.022
             py = y - 0.066 + 0.012 * abs(k - 1.5)
@@ -571,6 +878,7 @@ for s, side in [(-1, "L"), (1, "R")]:
             )
             bead((px, py - 0.019, 0.016), (0.006, 0.008, 0.0047), ash, limb[3], 6, 3)
 
+region = "tail"
 tail_pts = [
     (0.326, 0.549, 0.042),
     (0.375, 0.552, 0.056),
@@ -604,11 +912,12 @@ def tail_weight(q, a, i):
 def tail_color(q, a, i):
     t = sin(a) + uniform(-0.12, 0.12)
     c = interpolate(t, [(-1, coal), (-0.56, black), (-0.08, ash), (0.31, frost), (0.62, cream), (1, snow)])
-    return mix(c, snow, smooth(i + uniform(-0.52, 0.52), 10, 12.5))
+    return mix(c, frost, smooth(i + uniform(-0.52, 0.52), 10, 14))
 
 
-brush = loft([(0, y, z, w, w * 1.185) for y, z, w in tail_pts], 23, tail_color, tail_weight, jitter=0.05)
-fur(brush, 3000, 0.053, lambda p, i: (0, 1, -0.77 + 0.091 * i), depth=0.40)
+brush = loft([(0, y, z, w, w * 1.31) for y, z, w in tail_pts], 33, tail_color, tail_weight, jitter=0.013)
+fur(brush, 6130, 0.072, lambda p, i: (0, 1, -0.68 + 0.065 * i), depth=0.32)
+region = "harness"
 
 
 # The rescue vest follows the rib cage. Separate panels leave room for the shoulder blades.
@@ -637,7 +946,10 @@ def jacket(y, a, d=0):
             (0.088, 0.182),
         ],
     )
-    return Vector(((w + d) * cos(a), y, 0.49 + (h + d) * sin(a)))
+    ripple = 0.0017 * sin(42 * y + 8 * a) + 0.0009 * sin(21 * a - 33 * y)
+    h -= smooth(-sin(a), 0.01, 0.87) * (0.021 + 0.013 * smooth(y, -0.08, 0.05))
+    w -= smooth(-sin(a), 0.05, 0.74) * 0.012
+    return Vector(((w + d + ripple) * cos(a), y, 0.49 + (h + d + ripple) * sin(a)))
 
 
 def panel(back, front, a0, a1, depth, c, rows=4, count=30, material=0):
@@ -648,21 +960,21 @@ def panel(back, front, a0, a1, depth, c, rows=4, count=30, material=0):
         for j in range(count + 1):
             a = mix(a0, a1, j / count)
             p = jacket(y, a, depth)
-            ring.append(vertex(p, c, spine))
+            ring.append(vertex(p, c * uniform(0.86, 1.05), spine))
             if i and j:
                 face((rings[-1][j - 1], rings[-1][j], ring[j], ring[j - 1]), material)
         rings.append(ring)
 
 
 panel(0.085, -0.254, -0.27, pi + 0.27, 0.001, darkred, 10)
-panel(0.075, -0.247, -0.217, pi + 0.217, 0.003, orange, 10)
-panel(0.078, -0.25, 1.23, pi - 1.23, 0.005, color("b13412"), 10, 8)
+panel(0.075, -0.247, -0.217, pi + 0.217, 0.003, color("dc4316"), 30, 56)
+panel(0.078, -0.25, 1.23, pi - 1.23, 0.005, color("91290d"), 18, 10)
 for angle in (-0.268, pi + 0.268, 1.21, pi - 1.21):
     tube([jacket(mix(0.085, -0.254, i / 11), angle, 0.004) for i in range(12)], 0.004, ink, spine)
 for y in (0.053, -0.204):
     panel(y + 0.022, y - 0.022, -pi / 2, 3 * pi / 2, 0.007, ink, 2, 48)
     panel(y + 0.014, y - 0.014, -pi / 2, 3 * pi / 2, 0.008, rubber, 2, 48)
-    panel(y + 0.007, y - 0.007, -0.37, pi + 0.37, 0.010, trim, 2, 36)
+    panel(y + 0.007, y - 0.007, -0.37, pi + 0.37, 0.010, trim, 3, 48)
     for angle in (0.85, pi - 0.85):
         panel(y + 0.028, y - 0.028, angle - 0.15, angle + 0.15, 0.013, ink, 2, 6)
         panel(y + 0.019, y - 0.019, angle - 0.108, angle + 0.108, 0.016, ash, 2, 6, 1)
@@ -672,8 +984,8 @@ for s in (-1, 1):
     panel(0.004, -0.151, center - 0.354, center + 0.354, 0.008, darkred, 6, 9)
     panel(-0.002, -0.145, center - 0.321, center + 0.321, 0.010, color("252a30"), 6, 9)
     panel(-0.056, -0.091, center - 0.237, center + 0.237, 0.012, snow, 3, 8)
-    panel(-0.025, -0.122, center - 0.084, center + 0.084, 0.012, snow, 6, 4)
-    panel(0.002, -0.149, center + 0.445 * s, center + 0.522 * s, 0.006, color("fed38d"), 6, 5)
+    panel(-0.025, -0.122, center - 0.084, center + 0.084, 0.0123, snow, 6, 4)
+    panel(0.002, -0.149, center + 0.445 * s, center + 0.522 * s, 0.006, color("ffc16e"), 6, 5)
 
 handle = [
     (0, 0.052, 0.683),
@@ -708,7 +1020,131 @@ loft(
     material=1,
 )
 
-# One skinned mesh, one color stream, two roughness levels.
+# Webbing bartacks, piped edges, keeper straps and small hardware break up the large panels.
+canvas = color("b13116")
+thread = color("f7b487")
+stitch = color("82735c")
+for sign in (-1, 1):
+    center = 0.346 if sign == 1 else pi - 0.346
+    for offset in (-0.292, 0.292):
+        for i in range(13):
+            y = -0.0102 - 0.0102 * i
+            a = center + offset
+            panel(y, y - 0.0053, a - 0.0031, a + 0.0031, 0.0114, stitch, 1, 1)
+    for y in (-0.0105, -0.1355):
+        for i in range(13):
+            a = center - 0.298 + i * 0.046
+            panel(y + 0.00076, y - 0.00076, a, a + 0.023, 0.0114, stitch, 1, 1)
+    for i in range(26):
+        y = 0.064 - 0.01163 * i
+        a = -0.174 if sign == 1 else pi + 0.174
+        panel(y, y - 0.0063, a - 0.0036, a + 0.0036, 0.0041, thread, 1, 1)
+    a = 0.88 if sign == 1 else pi - 0.88
+    for y in (0.054, -0.204):
+        for side in (-1, 1):
+            u = y + side * 0.022
+            panel(u + 0.0045, u - 0.0045, a - 0.10, a + 0.10, 0.0157, rubber, 2, 6)
+        for i in range(3):
+            u = y - 0.006 + 0.006 * i
+            panel(u + 0.0012, u - 0.0012, a - 0.059, a + 0.059, 0.020, ash * 0.63, 1, 4)
+        for i in range(8):
+            u = a - 0.32 + i * 0.026
+            panel(y + 0.018, y - 0.018, u, u + 0.005, 0.0107, rubber, 1, 1)
+    a = 1.055 if sign == 1 else pi - 1.055
+    panel(-0.004, -0.147, a - 0.070, a + 0.070, 0.0048, ink, 5, 6)
+    panel(-0.006, -0.145, a - 0.048, a + 0.048, 0.0064, rubber, 5, 6)
+    for i in range(13):
+        y = -0.0096 - 0.0102 * i
+        panel(y, y - 0.0053, a - 0.003, a + 0.003, 0.008, ash, 1, 1)
+    y = -0.118
+    flap = [jacket(y, a, 0.009), jacket(y + 0.017, a, 0.015), jacket(y + 0.037, a, 0.012)]
+    tube(flap, 0.0038, silver, spine, 6, 1)
+    tab = [
+        jacket(y + 0.026, a, 0.018),
+        jacket(y - 0.016, a + sign * 0.026, 0.021),
+        jacket(y - 0.038, a + sign * 0.023, 0.018),
+    ]
+    loft([(*p, 0.008, 0.002) for p in tab], 8, ink, spine, axis=Vector((0, 0, 1)))
+for y in (0.021, -0.163):
+    panel(y + 0.016, y - 0.016, 1.29, pi - 1.29, 0.008, canvas, 4, 10)
+    panel(y + 0.008, y - 0.008, 1.34, pi - 1.34, 0.011, rubber, 3, 8)
+for p in (0.036, -0.194):
+    for i in range(8):
+        a = 1.295 + i * 0.063
+        panel(p + 0.00065, p - 0.00065, a, a + 0.033, 0.0134, stitch, 1, 1)
+for y in [-0.016 - 0.011 * i for i in range(9)]:
+    z = 0.749 - 0.031 * y
+    loft([(0, y + 0.001, z, 0.022, 0.0146), (0, y - 0.001, z, 0.022, 0.0146)], 9, ink, spine, caps=False)
+for side in (-1, 1):
+    x = 0.018 * side
+    tube(
+        [(x, -0.010, 0.756), (x, -0.036, 0.757), (x, -0.105, 0.759), (x, -0.111, 0.759)],
+        0.0018,
+        ash * 0.72,
+        spine,
+    )
+
+
+# The neutral standing pose lifts the head and gives the tail a relaxed downward arc.
+def shape(p, group):
+    if group in ("face", "chin", "ear", "cheek", "features"):
+        p.z += 0.036 + 0.094 * (p.y + 0.587)
+        p.y -= 0.012 * smooth(p.y, -0.606, -0.45)
+        # Broader zygomatic arch, short stop and a full, softly squared muzzle.
+        muzzle = smooth(-p.y, 0.589, 0.67)
+        jowl = smooth(-p.y, 0.46, 0.54) * smooth(-p.y, 0.618, 0.563)
+        p.x *= 1.035 + 0.10 * muzzle + 0.085 * jowl * smooth(p.z, 0.777, 0.712)
+        p.z += 0.15 * (p.z - 0.746) * muzzle
+        p.z -= 0.0032 * jowl * smooth(p.z, 0.779, 0.687)
+        p.y += 0.133 * max(0, -p.y - 0.596)
+    if group == "ruff":
+        t = smooth(p.z, 0.535, 0.75)
+        p.z += 0.064 * t
+        p.x *= 1 + 0.034 * t
+        p.y -= 0.041 * t
+    if group == "leg":
+        if p.y < 0:
+            p.y -= 0.041 * exp(-(((p.z - 0.318) / 0.119) ** 2))
+        else:
+            p.y += 0.055 * smooth(p.z, 0.39, 0.094)
+            p.x *= 1 - 0.154 * smooth(p.z, 0.397, 0.560)
+    if group == "tail":
+        t = clamp((p.y - 0.355) / 0.52)
+        p.y -= 0.131 * t - 0.17 * (p.z - 0.493)
+        p.z -= 0.245 * t
+        p.x *= 1.24
+
+
+for name, (point, parent) in bones.items():
+    if name.startswith(("Head", "Jaw", "Ear", "Lid")):
+        shape(point, "features")
+    if name.startswith(("Hind", "Fore")):
+        shape(point, "leg")
+    if name.startswith("Tail"):
+        shape(point, "tail")
+
+for _, _, limb, pivots in leg_bones:
+    for i, part in enumerate(limb):
+        origin = bones[part][0]
+        pivots[i] = (origin.y, origin.z)
+
+bind_positions = [p.copy() for p in verts]
+for position, group in zip(verts, regions):
+    shape(position, group)
+
+for index, p in enumerate(bind_positions):
+    if regions[index] not in ("face", "cheek", "ruff") or abs(p.x) < 0.053:
+        continue
+    blend_weight = smooth(abs(p.x), 0.053, 0.099)
+    blend_weight *= smooth(p.y, -0.597, -0.536) * smooth(p.y, -0.344, -0.441)
+    blend_weight *= smooth(p.z, 0.589, 0.688) * smooth(p.z, 0.825, 0.774)
+    if blend_weight > 0:
+        lateral = Vector((math.copysign(1, p.x), (p.y + 0.423) * 5, (p.z - 0.744) * 8)).normalized()
+        n = coat_normals.get(index, lateral)
+        coat_normals[index] = mix(n, lateral, blend_weight).normalized()
+
+
+# A single rig drives the coat, skin and search equipment.
 mesh = bpy.data.meshes.new("Kite coat and rescue gear")
 mesh.from_pydata(verts, [], faces)
 mesh.update()
@@ -717,7 +1153,12 @@ scene.collection.objects.link(actor)
 layer = mesh.color_attributes.new(name="Coat", type="BYTE_COLOR", domain="POINT")
 for entry, c in zip(layer.data, colors):
     entry.color_srgb = (*c, 1.0)
-for name, roughness in [("Wool and canvas", 0.86), ("Polished details", 0.27)]:
+for name, roughness in [
+    ("Coat", 0.93),
+    ("Glazed details", 0.42),
+    ("Nose and eyelids", 0.61),
+    ("Search canvas", 0.73),
+]:
     material = bpy.data.materials.new(name)
     material.use_nodes = True
     material.use_backface_culling = False
@@ -733,6 +1174,81 @@ for p, mat in zip(mesh.polygons, surfaces):
     p.use_smooth = True
 
 mesh.normals_split_custom_set_from_vertices([coat_normals.get(i, (0, 0, 0)) for i in range(len(verts))])
+
+
+def projection(p, group):
+    """Match local coat regions to the side-on fur texture, before the rig changes posture."""
+    x, y, z = abs(p.x), p.y, p.z
+    if group == "tail":
+        t = clamp((y - 0.34) * 1.61 + (0.55 - z) * 0.77)
+        u = interpolate(t, [(0, 1124), (0.31, 1212), (0.58, 1274), (0.82, 1355), (1, 1392)])
+        v = interpolate(t, [(0, 388), (0.31, 465), (0.58, 587), (0.82, 711), (1, 801)])
+        baseline = interpolate(y, [(0.33, 0.55), (0.49, 0.53), (0.61, 0.45), (0.74, 0.37), (0.88, 0.41)])
+        offset = (z - baseline) * 508 + (x - 0.05) * 207
+        u += offset * (1 - 0.4 * t)
+        v -= offset * 0.52
+    elif group == "leg":
+        if y < 0:
+            by = interpolate(
+                z, [(0, -0.319), (0.09, -0.285), (0.203, -0.256), (0.323, -0.212), (0.55, -0.245)]
+            )
+            ux = interpolate(z, [(0, 454), (0.08, 488), (0.16, 500), (0.36, 508), (0.57, 490)])
+            u = ux + (y - by) * (0.580 - 0.17 * smooth(z, 0.13, 0.36)) * 1000 + (x - 0.095) * 267
+            v = 967 - 911 * z + (x - 0.09) * 233
+        else:
+            by = interpolate(z, [(0, 0.338), (0.16, 0.375), (0.21, 0.303), (0.31, 0.218), (0.53, 0.299)])
+            ux = interpolate(z, [(0, 1214), (0.185, 1212), (0.31, 1118), (0.46, 1082), (0.6, 1075)])
+            u = ux + (y - by) * 561 + (x - 0.097) * 448
+            v = 971 - 1004 * z + (x - 0.09) * 127
+    elif group == "trunk":
+        u = 744 + 935 * y + (x - 0.095) * 414
+        v = 947 - 915 * z + (x - 0.083) * 211
+    elif group == "ruff":
+        u = 690 + 861 * y + 365 * (x - 0.11)
+        v = 885 - 850 * z + 108 * (x - 0.11)
+    elif group == "crest":
+        u = 846 - 787 * (z - 0.795) + 286 * (y + 0.47)
+        v = 352 + 477 * (x - 0.059) + 102 * (y + 0.472)
+    elif group == "ear":
+        u = 290 + 390 * (x - 0.067) + 138 * (y + 0.469)
+        v = 134 - 794 * (z - 0.791) + (x - 0.067) * 92
+    elif group == "chin":
+        u = 267 + 349 * (y + 0.583) + 74 * (x - 0.043)
+        v = 235 - 616 * (z - 0.672)
+    elif group == "cheek":
+        u = 219 + 652 * (y + 0.578) + (x - 0.062) * 151
+        v = 217 - (z - 0.726) * 650 + (x - 0.065) * 167
+    elif group == "face":
+        v = 235 - 812 * (z - 0.704) + 92 * (x - 0.067)
+        u = 206 + 514 * (y + 0.582) + 307 * (x - 0.057)
+        u += smooth(z, 0.722, 0.765) * 39
+        v += smooth(z, 0.803, 0.865) * 18
+        u -= smooth(y, -0.591, -0.487) * 13
+        if z > 0.751:
+            u += 27 * smooth(x, 0.043, 0.008) * smooth(z, 0.834, 0.77)
+            v -= 10 * smooth(x, 0.054, 0.007)
+        soft = smooth(y, -0.637, -0.668) * smooth(z, 0.753, 0.712)
+        u += 15 * soft
+        v -= 5 * soft
+    else:
+        return (0.0, 0.0)
+    return (u / 1536, 1 - v / 1024)
+
+
+uvs = [projection(p, group) for p, group in zip(bind_positions, regions)]
+layer_uv = mesh.uv_layers.new(name="FurProjection")
+# Island boundaries keep the forehead and the back of the ears on distinct swatches.
+for polygon in mesh.polygons:
+    i = polygon.vertices[0]
+    patch = regions[i]
+    p = bind_positions[i]
+    crest = (patch == "face" and p.y > -0.516 and p.z > 0.760) or (
+        patch == "ear" and p.y > -0.456 + (abs(p.x) - 0.067) * 0.26
+    )
+    for j in polygon.loop_indices:
+        index = mesh.loops[j].vertex_index
+        layer_uv.data[j].uv = projection(bind_positions[index], "crest") if crest else uvs[index]
+
 
 rig_data = bpy.data.armatures.new("Kite skeleton")
 rig = bpy.data.objects.new("KiteRig", rig_data)
@@ -839,6 +1355,14 @@ for clip, duration in [("Idle", 120), ("Trot", 14), ("Walk", 26), ("Bark", 30), 
                 0.025 * s * sin(cycle) + 0.18 * s * twitch,
                 -0.13 * s * twitch,
             )
+            lid = 0.0
+            if clip in ("Idle", "Scent"):
+                lid = exp(-(((phase - 0.365) * 43) ** 2)) + exp(-(((phase - 0.846) * 39) ** 2))
+            elif barking:
+                lid = bark * 0.54
+            panel = rig.pose.bones["Lid." + side]
+            panel.location = (0, -0.002 * lid, -0.0155 * lid)
+            panel.keyframe_insert("location", frame=frame)
         for i, name in enumerate(tail):
             angle = (0.14 if i == 0 else 0.079) * sin(wag - i * 0.50)
             rot[name] = (
@@ -858,15 +1382,15 @@ for clip, duration in [("Idle", 120), ("Trot", 14), ("Walk", 26), ("Bark", 30), 
                     u = (t - support) / (1 - support)
                     step = stride * cos(pi * u)
                     arc = sin(pi * u)
-                    lift = (0.13 if running else 0.074) * arc**1.45
+                    lift = (0.114 if running else 0.068) * arc**1.38
                     curl = (0.43 if running else 0.29) * sin(2 * pi * u) * arc
-                    toe = 0.63 * arc**2
+                    toe = (0.55 if running else 0.34) * arc**2
             else:
                 step = 0.018 * sniff * (-1 if rear else 1)
             for name, a in zip(names, solve_limb(rear, pts, step, lift, curl, bob, toe)):
                 rot[name] = (a, 0, 0)
         body = rig.pose.bones[spine]
-        body.location = (0, 0, bob)
+        body.location = ((0.011 if walking else 0.006 if running else 0.003) * sin(cycle), 0, bob)
         body.keyframe_insert("location", frame=frame)
         for name, values in rot.items():
             pose = rig.pose.bones[name]
@@ -895,6 +1419,63 @@ bpy.ops.export_scene.gltf(
     export_force_sampling=True,
     export_frame_range=False,
     export_vertex_color="MATERIAL",
+    export_texcoords=True,
     export_normals=True,
 )
+
+
+def pack_attributes(path):
+    """Use standard glTF normalized accessors to reduce memory on mobile without a decoder."""
+    source = path.read_bytes()
+    header_size = struct.unpack_from("<I", source, 12)[0]
+    header = json.loads(source[20 : 20 + header_size])
+    data = memoryview(source)[28 + header_size :]
+    replacements = {}
+    for primitive in header["meshes"][0]["primitives"]:
+        for key in ("COLOR_0", "TEXCOORD_0", "WEIGHTS_0"):
+            accessor = header["accessors"][primitive["attributes"][key]]
+            view_id = accessor["bufferView"]
+            view = header["bufferViews"][view_id]
+            if accessor["componentType"] != 5126:
+                continue
+            if accessor.get("byteOffset") or view.get("byteStride"):
+                raise ValueError("Expected a single packed accessor per buffer view")
+            start = view.get("byteOffset", 0)
+            span = data[start : start + view["byteLength"]]
+            values = np.frombuffer(span, dtype="<f4").reshape(accessor["count"], -1)
+            if key == "TEXCOORD_0":
+                packed = np.rint(np.clip(values, 0, 1) * 65535).astype("<u2")
+                accessor["componentType"] = 5123
+            else:
+                packed = np.rint(np.clip(values, 0, 1) * 255).astype(np.int16)
+                if key == "WEIGHTS_0":
+                    # Integer skinning weights must sum to exactly one after rescaling.
+                    major = np.argmax(values, axis=1)
+                    packed[np.arange(len(packed)), major] += 255 - packed.sum(axis=1, dtype=np.int16)
+                elif values.shape[1] == 3:
+                    packed = np.pad(packed, ((0, 0), (0, 1)), constant_values=255)
+                    accessor["type"] = "VEC4"
+                packed = packed.astype(np.uint8)
+                accessor["componentType"] = 5121
+            accessor["normalized"] = True
+            replacements[view_id] = packed.tobytes()
+    binary = bytearray()
+    for index, view in enumerate(header["bufferViews"]):
+        start = view.get("byteOffset", 0)
+        payload = replacements.get(index, data[start : start + view["byteLength"]])
+        view["byteOffset"] = len(binary)
+        view["byteLength"] = len(payload)
+        binary.extend(payload)
+        binary.extend(bytes(-len(binary) % 4))
+    header["buffers"][0]["byteLength"] = len(binary)
+    document = json.dumps(header, separators=(",", ":")).encode()
+    document += b" " * (-len(document) % 4)
+    result = struct.pack("<4sIII4s", b"glTF", 2, 28 + len(document) + len(binary), len(document), b"JSON")
+    result += document + struct.pack("<I4s", len(binary), b"BIN\0")
+    path.write_bytes(result + binary)
+
+
+pack_attributes(folder.parents[1] / "public/models/kite.glb")
+
+
 print("Kite model exported.", flush=True)

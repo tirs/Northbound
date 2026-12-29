@@ -1,3 +1,4 @@
+import type { SceneViewer } from '../game/viewer'
 import { mat4 } from 'gl-matrix'
 import { Model } from './model'
 import * as shader from './shaders'
@@ -23,7 +24,34 @@ import {
 
 export const models = ['mara', 'kite', 'wreck', 'case', 'shelter', 'firewood', 'firepit'] as const
 type Key = (typeof models)[number]
-export type Resources = { models: Record<Key, ArrayBuffer>; ice: TexImageSource; range: TexImageSource }
+export const textures = [
+  'range',
+  'ice',
+  'summit',
+  'face',
+  'coat',
+  'spruce',
+  'bough',
+  'wear',
+  'sedge',
+] as const
+export type Resources = { models: Record<Key, ArrayBuffer> } & Record<
+  (typeof textures)[number],
+  TexImageSource
+>
+// The shadow map occupies unit 2. The mirror and portrait passes use 9 through 11.
+const imageUnits: Record<(typeof textures)[number], number> = {
+  range: 0,
+  ice: 1,
+  summit: 3,
+  face: 4,
+  coat: 5,
+  spruce: 6,
+  bough: 7,
+  wear: 8,
+  sedge: 12,
+}
+
 type GL = WebGL2RenderingContext
 class Program {
   id: WebGLProgram
@@ -88,6 +116,7 @@ class StaticMesh {
   }
   draw(p: Program) {
     p.int('skinned', 0)
+    p.int('material', 0)
     p.mat('model', mat4.create())
     this.gl.uniform4f(p.u('base'), 1, 1, 1, 1)
     p.f('rough', 0.92)
@@ -111,6 +140,50 @@ export function weather(game: Expedition) {
   const heat = game.fire * clamp(1 - distance(s.mara, camp) / 9)
   return { storm, dusk, heat }
 }
+// Pair a color target with a sampleable 24-bit depth texture.
+function renderTarget(gl: GL, width: number, height: number, unit: number) {
+  const frame = gl.createFramebuffer()!
+  gl.bindFramebuffer(gl.FRAMEBUFFER, frame)
+  gl.activeTexture(gl.TEXTURE0 + unit)
+  function attach(depth: boolean) {
+    const buffer = gl.createTexture()!
+    gl.bindTexture(gl.TEXTURE_2D, buffer)
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      depth ? gl.DEPTH_COMPONENT24 : gl.RGBA,
+      width,
+      height,
+      0,
+      depth ? gl.DEPTH_COMPONENT : gl.RGBA,
+      depth ? gl.UNSIGNED_INT : gl.UNSIGNED_BYTE,
+      null,
+    )
+    for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER])
+      gl.texParameteri(gl.TEXTURE_2D, k, depth ? gl.NEAREST : gl.LINEAR)
+    for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
+      gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE)
+    gl.framebufferTexture2D(
+      gl.FRAMEBUFFER,
+      depth ? gl.DEPTH_ATTACHMENT : gl.COLOR_ATTACHMENT0,
+      gl.TEXTURE_2D,
+      buffer,
+      0,
+    )
+    return buffer
+  }
+  const depth = attach(true),
+    color = attach(false)
+  const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  gl.activeTexture(gl.TEXTURE0 + unit)
+  gl.bindTexture(gl.TEXTURE_2D, color)
+  if (unit === 10) {
+    gl.activeTexture(gl.TEXTURE0 + 11)
+    gl.bindTexture(gl.TEXTURE_2D, depth)
+  }
+  return { frame, depth, color, width, height, ok }
+}
 export class Renderer {
   private objects: Record<Key, Model>
   private solid: Program
@@ -119,6 +192,14 @@ export class Renderer {
   private fx: Program
   private ground: StaticMesh
   private forest: StaticMesh
+  private trees: StaticMesh
+  private branches: StaticMesh
+  private grass: StaticMesh
+  private foliage: Program
+  private canopy: Program
+  private mirror: ReturnType<typeof renderTarget>
+  private focus?: ReturnType<typeof renderTarget>
+  private lens: Program
   private shadow: WebGLFramebuffer
   private shadowSize: number
   private markBuffer: WebGLBuffer
@@ -138,7 +219,15 @@ export class Renderer {
     this.sky = new Program(gl, shader.fullVertex, shader.background)
     this.fx = new Program(gl, shader.fleckVertex, shader.fleckFragment)
     this.ground = new StaticMesh(gl, makeTerrain())
-    this.forest = new StaticMesh(gl, makeForest())
+    const forest = makeForest()
+    this.forest = new StaticMesh(gl, forest.solid)
+    this.grass = new StaticMesh(gl, forest.grass)
+    this.trees = new StaticMesh(gl, forest.treeline)
+    this.branches = new StaticMesh(gl, forest.branches)
+    this.foliage = new Program(gl, shader.leafVertex, shader.leafFragment)
+    this.canopy = new Program(gl, shader.leafVertex, shader.canopyFragment)
+    this.mirror = renderTarget(gl, low ? 480 : 960, low ? 270 : 540, 9)
+    this.lens = new Program(gl, shader.fullVertex, shader.lensFragment)
     this.marks = gl.createVertexArray()!
     gl.bindVertexArray(this.marks)
     this.markBuffer = gl.createBuffer()!
@@ -148,12 +237,16 @@ export class Renderer {
       gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 36, i * 12)
     }
     gl.bindVertexArray(null)
-    for (const [idx, image] of [res.range, res.ice].entries()) {
-      gl.activeTexture(gl.TEXTURE0 + idx)
+    for (const key of textures) {
+      const image = res[key]
+      const wrapMode = ['ice', 'wear', 'range', 'summit'].includes(key)
+        ? gl.MIRRORED_REPEAT
+        : gl.CLAMP_TO_EDGE
+      gl.activeTexture(gl.TEXTURE0 + imageUnits[key])
       gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.MIRRORED_REPEAT)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.MIRRORED_REPEAT)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrapMode)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrapMode)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
       gl.generateMipmap(gl.TEXTURE_2D)
     }
@@ -186,11 +279,11 @@ export class Renderer {
       )
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
   }
-  render(game: Expedition, t: number, low = false, quiet = false) {
+  render(game: Expedition, t: number, low = false, quiet = false, viewer?: SceneViewer) {
     const gl = this.gl,
       w = gl.drawingBufferWidth,
       h = gl.drawingBufferHeight
-    const view = camera(game, w / h, quiet)
+    const view = camera(game, w / h, quiet, viewer)
     const { state: s } = game,
       p = s.mara,
       d = s.dog
@@ -213,7 +306,8 @@ export class Renderer {
       u.f('time', t)
       u.f('storm', storm)
       u.f('dusk', dusk)
-      u.int('mountain', 0)
+      u.int('mountain', imageUnits.range)
+      u.int('summit', imageUnits.summit)
       u.mat('viewProjection', vp)
     }
     const actor = this.objects.mara,
@@ -269,6 +363,21 @@ export class Renderer {
     const draw = (prog: Program) => {
       for (const [key, root] of list) this.objects[key].draw(prog.id, root)
     }
+    const leaves = (prog: Program, projection: mat4, shadowPass = false) => {
+      configure(prog)
+      prog.mat('viewProjection', projection)
+      prog.int('branches', 1)
+      prog.int('needles', imageUnits.bough)
+      this.branches.draw(prog)
+      prog.int('branches', 2)
+      prog.int('needles', imageUnits.sedge)
+      this.grass.draw(prog)
+      if (!shadowPass) {
+        prog.int('branches', 0)
+        prog.int('needles', imageUnits.spruce)
+        this.trees.draw(prog)
+      }
+    }
     gl.enable(gl.DEPTH_TEST)
     gl.depthFunc(gl.LEQUAL)
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadow)
@@ -277,29 +386,72 @@ export class Renderer {
     this.depth.use()
     this.depth.mat('viewProjection', shadowVP)
     draw(this.depth)
-    if (!low && p.z < -42) this.forest.draw(this.depth)
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    if (!low && (p.z < -42 || Math.abs(p.x) > 13 || p.z > 2)) {
+      this.forest.draw(this.depth)
+      leaves(this.canopy, shadowVP, true)
+    }
+    const u = this.solid
+    configure(u)
+    gl.uniform2f(u.u('size'), w, h)
+    u.mat('shadowVP', shadowVP)
+    u.int('depthMap', 2)
+    u.int('iceTex', imageUnits.ice)
+    u.f('texel', 1 / this.shadowSize)
+    u.xyz('wreckPos', wreck.x, 0, wreck.z)
+    u.xyz('firePos', camp.x, height(camp.x, camp.z) + 0.76, camp.z)
+    u.f('flame', game.fire)
+    gl.uniform4f(u.u('actors'), p.x, p.z, d.x, d.z)
+
+    u.int('faceTex', imageUnits.face)
+    u.int('coatTex', imageUnits.coat)
+    u.int('wearTex', imageUnits.wear)
+    const mirror = this.mirror
+    const reflect = !low && mirror.ok && p.z > -60
+    if (reflect) {
+      // Keep the reflection texture out of the material sampler set while drawing into it.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, mirror.frame)
+      gl.viewport(0, 0, mirror.width, mirror.height)
+      gl.clearColor(0, 0, 0, 0)
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+      const reflected = mat4.scale(mat4.create(), vp, [1, -1, 1])
+      u.mat('viewProjection', reflected)
+      u.xyz('eye', view.eye[0], -view.eye[1], view.eye[2])
+      u.int('kind', 0)
+      u.int('iceMirror', 0)
+      u.int('mirrored', 1)
+      gl.uniform2f(u.u('size'), mirror.width, mirror.height)
+      draw(u)
+      this.forest.draw(u)
+      leaves(this.foliage, reflected)
+    }
+    // The optical pass is reserved for the two close-ups. Gameplay keeps native MSAA.
+    const portrait = view.focusDistance > 0
+    if (portrait && (!this.focus || this.focus.width !== w || this.focus.height !== h)) {
+      if (this.focus) {
+        gl.deleteTexture(this.focus.color)
+        gl.deleteTexture(this.focus.depth)
+        gl.deleteFramebuffer(this.focus.frame)
+      }
+      this.focus = renderTarget(gl, w, h, 10)
+    }
+    const focusTarget = portrait && this.focus?.ok ? this.focus : null
+    gl.bindFramebuffer(gl.FRAMEBUFFER, focusTarget?.frame ?? null)
     gl.viewport(0, 0, w, h)
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
     gl.bindVertexArray(null)
     configure(this.sky)
     this.sky.mat('inverseVP', mat4.invert(mat4.create(), vp)!)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
-    const u = this.solid
     configure(u)
     gl.uniform2f(u.u('size'), w, h)
-    u.mat('shadowVP', shadowVP)
-    u.int('depthMap', 2)
-    u.int('iceTex', 1)
-    u.f('texel', 1 / this.shadowSize)
-    u.xyz('wreckPos', wreck.x, 0, wreck.z)
-    u.xyz('firePos', camp.x, height(camp.x, camp.z) + 0.76, camp.z)
-    u.f('flame', game.fire)
-    gl.uniform4f(u.u('actors'), p.x, p.z, d.x, d.z)
+    u.int('mirrored', 0)
+    u.int('hasReflection', reflect ? 1 : 0)
+    u.int('iceMirror', 9)
     u.int('kind', 1)
     this.ground.draw(u)
-    u.int('kind', 0)
+    u.int('kind', 2)
     this.forest.draw(u)
+    u.int('kind', 0)
     const steps = game.footprints
     if (steps.length) {
       gl.bindVertexArray(this.marks)
@@ -317,7 +469,17 @@ export class Renderer {
           ]) {
             const point = forward(step, step.yaw, z * 0.137, x * 0.057)
             this.trail.set(
-              [point.x, height(point.x, point.z) + 0.009, point.z, 0, 1, 0, 0.072, 0.125, 0.186],
+              [
+                point.x,
+                height(point.x, point.z) + 0.021,
+                point.z,
+                0,
+                1,
+                0,
+                0.5 + 0.5 * x,
+                0.5 + 0.5 * z,
+                0,
+              ],
               i,
             )
             i += 9
@@ -325,11 +487,18 @@ export class Renderer {
         gl.bindBuffer(gl.ARRAY_BUFFER, this.markBuffer)
         gl.bufferData(gl.ARRAY_BUFFER, this.trail, gl.DYNAMIC_DRAW)
       }
+      u.int('kind', 3)
+      gl.enable(gl.BLEND)
+      gl.blendFunc(gl.DST_COLOR, gl.ZERO)
       gl.drawArrays(gl.TRIANGLES, 0, steps.length * 6)
+      gl.disable(gl.BLEND)
+      u.int('kind', 0)
     }
     draw(u)
+    leaves(this.foliage, vp)
     gl.bindVertexArray(null)
     configure(this.fx)
+    this.fx.int('turbulence', imageUnits.ice)
     this.fx.f('screen', (0.5 * h) / Math.tan(view.fov / 2))
     gl.enable(gl.BLEND)
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
@@ -351,6 +520,18 @@ export class Renderer {
     }
     gl.depthMask(true)
     gl.disable(gl.BLEND)
+    if (focusTarget) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      gl.disable(gl.DEPTH_TEST)
+      this.lens.use()
+      this.lens.int('frameTexture', 10)
+      this.lens.int('depthTexture', 11)
+      this.lens.f('focalDistance', view.focusDistance)
+      this.lens.f('strength', low ? 0.009 : 0.013)
+      gl.uniform2f(this.lens.u('size'), w, h)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
+      gl.enable(gl.DEPTH_TEST)
+    }
     return view
   }
 }

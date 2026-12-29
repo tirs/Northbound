@@ -32,7 +32,12 @@ export function shore(x: number, z: number) {
 }
 export function height(x: number, z: number) {
   const edge = shore(x, z)
+  const distanceFromLake = Math.max(0, Math.abs(x) - 32, -z - 93, z - 18)
+  const ridge =
+    Math.max(0, distanceFromLake - 11) *
+    (0.15 + 0.11 * Math.sin(0.084 * x + 0.043 * z) + 0.071 * Math.cos(0.182 * z - 0.091 * x))
   return (
+    ridge +
     edge * edge * (0.44 + 0.18 * Math.sin(x * 0.35 + z * 0.3) + 0.27 * Math.cos(z * 0.37 - x * 0.2)) +
     Math.min(4.5, Math.max(0, Math.abs(x) - 32, -z - 93, z - 18) * 0.15) *
       (0.67 + 0.25 * Math.sin(x * 0.117) * Math.cos(z * 0.104))
@@ -297,7 +302,7 @@ export class Expedition {
   elapsed = 0
   speed = 0
   dogSpeed = 0
-  pitch = 0.115
+  pitch = 0.039
   stride = 0
   bark = 0
   interaction: { stage: number; elapsed: number; pos: Point; from: number; woodIndex: number } | null =

@@ -1,6 +1,7 @@
+import { SceneViewer, subjects } from './game/viewer'
 import './style.css'
 import { vec4 } from 'gl-matrix'
-import { Renderer, models, weather, type Resources } from './engine/render'
+import { Renderer, models, textures, weather, type Resources } from './engine/render'
 import { Soundscape } from './engine/audio'
 import {
   Expedition,
@@ -40,6 +41,7 @@ let muted = get('mute') === '1'
 let captions = get('captions') !== '0'
 let save: Checkpoint | null = null,
   renderer: Renderer | undefined
+let viewer: SceneViewer | undefined
 let running = false,
   clock = 0,
   last = 0,
@@ -197,7 +199,7 @@ function credits() {
   panel('credits', 'Credits')
   line('Northbound is an original survival story. Mara Voss and Kite are fictional characters.')
   line(
-    'Built with Blender, WebGL 2, TypeScript and gl-matrix. Noto Sans by Google. The opening artwork and distant mountain panorama use generated imagery.',
+    'Built with Blender, WebGL 2, TypeScript and gl-matrix. Noto Sans by Google. The title art, mountain panoramas, ice, foliage and surface textures use generated imagery.',
   )
   option('Back', settings)
 }
@@ -217,6 +219,7 @@ function controls() {
   option('Back', back, true)
 }
 function pause() {
+  if (viewer) return
   if (!running || game.mode === 'ending' || game.mode === 'collapsed') return
   panel('pause', 'Paused')
   if (storageWarning) line('Storage is unavailable. Your checkpoint lasts until you close this page.')
@@ -278,6 +281,9 @@ function wheel() {
   })
 }
 function home() {
+  viewer = undefined
+  resetInput()
+  show('viewer', false)
   running = false
   clean = false
   close()
@@ -317,6 +323,7 @@ function collapsed() {
   option('Return to title', home)
 }
 async function loadAssets() {
+  progress.max = textures.length + models.length + 1
   progress.value = 0
   const read = async (name: string) => {
     const path = 'models/' + name + '.glb'
@@ -339,9 +346,8 @@ async function loadAssets() {
     progress.value++
     return img
   }
-  const [range, ice, meshes] = await Promise.all([
-    image('range'),
-    image('ice'),
+  const [images, meshes] = await Promise.all([
+    Promise.all(textures.map(async (key) => [key, await image(key)] as const)),
     Promise.all(
       models.map(async (key) => {
         const bytes = await read(key)
@@ -350,7 +356,7 @@ async function loadAssets() {
       }),
     ),
   ])
-  const assets: Resources = { range, ice, models: Object.fromEntries(meshes) as Resources['models'] }
+  const assets = { ...Object.fromEntries(images), models: Object.fromEntries(meshes) } as Resources
   size()
   const gl = canvas.getContext('webgl2', {
     alpha: false,
@@ -363,9 +369,9 @@ async function loadAssets() {
       'WebGL 2 is unavailable. Open this game in a browser with hardware acceleration enabled.',
     )
   renderer = new Renderer(gl, assets, phone || quality === 1)
-  progress.value = 10
+  progress.value = progress.max
 }
-async function start(checkpoint?: Checkpoint) {
+async function start(checkpoint?: Checkpoint, inspect = false) {
   if (!loading.hidden) return
   sound.unlock()
   close()
@@ -382,13 +388,17 @@ async function start(checkpoint?: Checkpoint) {
     size()
     clock = 0
     last = 0
-    game.start(checkpoint)
+    if (inspect) {
+      viewer = new SceneViewer()
+      show('viewer', true)
+      chooseSubject('Mara')
+    } else game.start(checkpoint)
     title.hidden = true
     loading.hidden = true
     running = true
     canvas.focus({ preventScroll: true })
     sound.update(0, 0, 0, false)
-    if (!checkpoint) sound.play('ice')
+    if (!checkpoint && !inspect) sound.play('ice')
   } catch (e) {
     console.error(e)
     home()
@@ -397,6 +407,48 @@ async function start(checkpoint?: Checkpoint) {
     option('Back', close, true)
   }
 }
+const zoom = el<HTMLInputElement>('zoom')
+const subjectButtons = subjects.map((subject) =>
+  option(subject, () => chooseSubject(subject), false, el('subjects')),
+)
+function chooseSubject(subject: string) {
+  if (!viewer) return
+  viewer.select(subject)
+  zoom.value = '100'
+  for (const button of subjectButtons)
+    button.setAttribute('aria-pressed', String(button.textContent === subject))
+  text('viewHint', 'Drag to orbit')
+}
+zoom.oninput = () => {
+  if (viewer) viewer.zoom = Number(zoom.value) / 100
+}
+canvas.onwheel = (e) => {
+  if (!viewer) return
+  e.preventDefault()
+  viewer.zoom = clamp(viewer.zoom * Math.exp(-e.deltaY * 0.001), 0.62, 1.86)
+  zoom.value = String(Math.round(viewer.zoom * 100))
+}
+click('viewScenes', () => void start(undefined, true))
+click('exitViewer', home)
+click('saveFrame', () => {
+  if (!viewer || !renderer) return
+  const subject = viewer.subject
+  renderer.render(viewer.game, clock, quality === 1, reduced, viewer)
+  // Capture immediately, before the browser releases the drawing buffer.
+  canvas.toBlob((blob) => {
+    if (!blob) {
+      text('viewHint', 'Image unavailable')
+      return
+    }
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = 'Northbound-' + subject + '.png'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000)
+  }, 'image/png')
+})
 function fresh() {
   if (save) {
     panel('confirm', 'New game')
@@ -417,6 +469,7 @@ function act() {
   game.interact()
 }
 function escapeKey() {
+  if (viewer) return home()
   if (!modal.hidden) {
     const key = modal.dataset.panel ?? ''
     if (key === 'credits') settings()
@@ -470,6 +523,17 @@ window.addEventListener('keydown', (e) => {
     return
   }
   if (e.metaKey || e.altKey || e.ctrlKey) return
+  if (viewer) {
+    if (/^Digit[1-5]$/.test(k)) chooseSubject(subjects[Number(k.at(-1)) - 1])
+    if (k.startsWith('Arrow') && e.target !== zoom) {
+      e.preventDefault()
+      viewer.rotate(
+        k === 'ArrowLeft' ? -0.06 : k === 'ArrowRight' ? 0.06 : 0,
+        k === 'ArrowUp' ? 0.04 : k === 'ArrowDown' ? -0.04 : 0,
+      )
+    }
+    return
+  }
   keys.add(k)
   if (k === 'Space' || k.startsWith('Arrow')) e.preventDefault()
   if (e.repeat) return
@@ -510,8 +574,8 @@ let look = -1,
   lx = 0,
   ly = 0
 canvas.onpointerdown = (e) => {
-  if (!paused() && game.mode === 'play') {
-    game.interaction = null
+  if (!paused() && (viewer || game.mode === 'play')) {
+    if (!viewer) game.interaction = null
     look = e.pointerId
     canvas.setPointerCapture(look)
     lx = e.clientX
@@ -521,8 +585,11 @@ canvas.onpointerdown = (e) => {
 canvas.onpointermove = (e) => {
   if (e.pointerId !== look || paused()) return
   const speed = 2.8 / Math.max(innerWidth, innerHeight)
-  game.state.yaw += (e.clientX - lx) * speed
-  game.pitch = clamp(game.pitch + (e.clientY - ly) * speed, -0.3, 0.86)
+  if (viewer) viewer.rotate((e.clientX - lx) * speed * 1.82, (e.clientY - ly) * speed)
+  else {
+    game.state.yaw += (e.clientX - lx) * speed
+    game.pitch = clamp(game.pitch + (e.clientY - ly) * speed, -0.3, 0.86)
+  }
   lx = e.clientX
   ly = e.clientY
 }
@@ -553,6 +620,11 @@ window.addEventListener('resize', () => {
   if (running && modal.hidden) size()
 })
 function paint(dt: number) {
+  if (viewer) {
+    sound.update(clock, weather(viewer.game).storm, 0, false)
+    renderer!.render(viewer.game, clock, quality === 1, reduced, viewer)
+    return
+  }
   const axis = (a: string, b: string) => Number(keys.has(a)) - Number(keys.has(b))
   if (game.mode === 'play') {
     game.state.yaw += dt * 1.75 * axis('ArrowRight', 'ArrowLeft')
@@ -658,7 +730,7 @@ function frame(ms: number) {
   last = ms
   if (!modal.hidden) return
   clock += dt
-  if (quality === 0) {
+  if (quality === 0 && !viewer) {
     count++
     fpsTime += dt
     if (fpsTime > 2.5) {

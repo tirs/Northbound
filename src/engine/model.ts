@@ -39,11 +39,27 @@ interface Document {
   meshes: { primitives: Primitive[] }[]
   skins?: { joints: number[]; inverseBindMatrices?: number }[]
   animations?: Animation[]
-  materials?: { pbrMetallicRoughness?: { baseColorFactor?: number[]; roughnessFactor?: number } }[]
+  materials?: {
+    name?: string
+    pbrMetallicRoughness?: { baseColorFactor?: number[]; roughnessFactor?: number }
+  }[]
 }
 
 const sizes: Record<Layout, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }
-const semantics = ['POSITION', 'NORMAL', 'COLOR_0', 'JOINTS_0', 'WEIGHTS_0']
+const semantics = ['POSITION', 'NORMAL', 'COLOR_0', 'JOINTS_0', 'WEIGHTS_0', 'TEXCOORD_0']
+const surfaces: Record<string, number> = {
+  Face: 1,
+  Coat: 2,
+  'Waxed canvas and nylon': 3,
+  Hair: 4,
+  Paint: 5,
+  Steel: 6,
+  Glass: 7,
+  Matte: 8,
+  Snow: 9,
+  Hardware: 10,
+  'Glazed details': 11,
+}
 const boneLimit = 52
 const blendTime = 0.14
 
@@ -176,6 +192,7 @@ interface Part {
   count: number
   indices?: Accessor
   color: number[]
+  material: number
   roughness: number
   vertexColor: boolean
   normals: boolean
@@ -192,6 +209,7 @@ function uniformBindings(gl: WebGL2RenderingContext, program: WebGLProgram) {
     skinned: gl.getUniformLocation(program, 'skinned'),
     bones: gl.getUniformLocation(program, 'bones[0]'),
     base: gl.getUniformLocation(program, 'base'),
+    material: gl.getUniformLocation(program, 'material'),
     rough: gl.getUniformLocation(program, 'rough'),
   }
 }
@@ -326,16 +344,15 @@ export class Model {
     })
     const indices = primitive.indices === undefined ? undefined : doc.accessors[primitive.indices]
     if (indices) this.bind(asset, indices.bufferView, gl.ELEMENT_ARRAY_BUFFER)
-    const pbr =
-      primitive.material === undefined
-        ? undefined
-        : doc.materials?.[primitive.material]?.pbrMetallicRoughness
+    const material = primitive.material === undefined ? undefined : doc.materials?.[primitive.material]
+    const pbr = material?.pbrMetallicRoughness
     return {
       vao,
       mode: primitive.mode ?? gl.TRIANGLES,
       indices,
       count: indices?.count ?? doc.accessors[attrs.POSITION].count,
       color: pbr?.baseColorFactor ?? [1, 1, 1, 1],
+      material: surfaces[material?.name ?? ''] ?? 0,
       roughness: pbr?.roughnessFactor ?? 1,
       vertexColor: attrs.COLOR_0 !== undefined,
       normals: attrs.NORMAL !== undefined,
@@ -427,6 +444,7 @@ export class Model {
         if (!part.normals) gl.vertexAttrib4f(1, 0, 1, 0, 0)
         if (!part.vertexColor) gl.vertexAttrib4f(2, 1, 1, 1, 1)
         gl.uniform4fv(u.base, part.color)
+        gl.uniform1i(u.material, part.material)
         gl.uniform1f(u.rough, part.roughness)
         if (part.indices)
           gl.drawElements(

@@ -3,6 +3,7 @@
 blender -b --factory-startup --python assets/blender/mara.py -- --preview /tmp/mara.png
 """
 
+import itertools
 import math
 import random
 import sys
@@ -27,7 +28,8 @@ scene.render.fps_base = 1
 vertices, colors, faces, weights, materials = [], [], [], [], []
 bones = {}
 binding = "Body"
-reflective = False
+CLOTH, METAL, SKIN, HAIR = range(4)
+surface_id = CLOTH
 
 # Palette in sRGB. Cloth and fittings share a single colour attribute.
 ember, rust, coral, wine = "c94d29", "86301e", "e46939", "511e1c"
@@ -53,7 +55,7 @@ def vert(p, col, amount=1.0):
 
 
 def face(*ids):
-    materials.append(int(reflective))
+    materials.append(surface_id)
     faces.append(ids)
 
 
@@ -66,9 +68,40 @@ def power(x, n):
     return math.copysign(abs(x) ** n, x)
 
 
+def finer_rows(rows, frequency, shade, strength):
+    refined = []
+    for lower, upper in itertools.pairwise(rows):
+        refined.append(lower)
+        steps = max(1, min(4, math.ceil((upper[0] - lower[0]) / frequency)))
+        for j in range(1, steps):
+            t = j / steps
+            geo = tuple(a * (1 - t) + b * t for a, b in zip(lower[:5], upper[:5]))
+            c = lower[5] if len(lower) > 5 else shade
+            lum = lower[6] if len(lower) > 6 else 1
+            amp = lower[7] if len(lower) > 7 else strength
+            refined.append((*geo, c, lum, amp))
+    refined.append(rows[-1])
+    return refined
+
+
+def buckle_loop(path, radius, shade):
+    tube(path, radius, shade, 5)
+    for a, b in itertools.pairwise(path):
+        start, finish = V(a), V(b)
+        n = max(1, round((start - finish).length / 0.012))
+        for j in range(n):
+            u = (j + 0.12) / n
+            v = (j + 0.6) / n
+            offset = V((0, -radius, 0))
+            tube([start.lerp(finish, u) + offset, start.lerp(finish, v) + offset], 0.00067, "b0a485", 4)
+
+
 def loft(rows, col, n=18, shape=1, fabric=0, cap=True):
     """Stitch horizontal anatomical sections. Optional folds vary with height and azimuth."""
     rings = []
+    if n >= 18 and (fabric > 0.38 or len(rows) > 24):
+        rows = finer_rows(rows, 0.010, col, fabric)
+        n += 10 if n < 30 else 14
     for row in rows:
         z, x, y, width, depth, *detail = row
         colour = detail[0] if detail else col
@@ -81,11 +114,13 @@ def loft(rows, col, n=18, shape=1, fabric=0, cap=True):
             p = V((x + width * u, y + depth * v, z))
             if wrinkles:
                 w = noise(p * 19)
-                fold = sin(z * 84 + w * 1.6 + v * 2.8 + u * 2) * 0.6 + noise(p * 35)
-                p.z += (w * 0.015 + 0.007 * cos(a * 3 + z * 23)) * wrinkles
-                p.x += u * fold * 0.006 * wrinkles
-                p.y += v * fold * 0.006 * wrinkles
-                light = shade * (1 + 0.24 * fold * wrinkles)
+                phase = z * 113 + 3.75 * sin(a * 2 + z * 9) + 1.63 * w + u * 5 + v * 0.8
+                pinch = sin(phase) - 0.35 * cos(phase * 2 + 0.76)
+                fold = pinch * 0.73 + noise(p * 42) * 0.93 + noise(p * 97) * 0.26
+                p.z += (w * 0.0085 + 0.0041 * cos(a * 3 + z * 23)) * wrinkles
+                p.x += u * fold * 0.0073 * wrinkles
+                p.y += v * fold * 0.0073 * wrinkles
+                light = shade * max(0.53, 1 + 0.285 * fold * wrinkles)
             else:
                 light = shade
             ring.append(vert(p, colour, light))
@@ -225,7 +260,7 @@ loft(
     0.78,
     0.72,
 )
-for dx, diam, col in [(0, 0.015, rust), (0.004, 0.009, ember), (-0.009, 0.003, coral)]:
+for dx, diam, col in [(0, 0.007, rust), (0.004, 0.006, ember), (-0.009, 0.001, coral)]:
     tube(
         [
             (dx, y, z)
@@ -275,126 +310,477 @@ loft(
 loft([(1.015, 0, 0, 0.195, 0.154), (1.046, 0, 0, 0.195, 0.154)], ink, 24, 0.83)
 buckle(0, -0.157, 1.03, 0.067)
 
-# Hood with raised throat, protective glasses and windproof face wrap.
+# The parka uses a raised open collar so the mouth stays clear even during the reach.
 binding = "Body"
 loft(
     [
-        (1.35, 0, 0, 0.138, 0.133, wine),
-        (1.374, 0, 0.006, 0.15, 0.149, ember),
-        (1.387, 0, 0, 0.148, 0.144, rust),
-        (1.409, 0, 0, 0.162, 0.153, ember),
-        (1.435, 0, 0, 0.157, 0.151, ember),
-        (1.451, 0, -0.008, 0.125, 0.126, rust),
+        (1.352, 0, 0, 0.138, 0.133, wine),
+        (1.373, 0, 0.006, 0.148, 0.144, ember),
+        (1.387, 0, 0, 0.146, 0.146, rust),
+        (1.404, 0, 0, 0.158, 0.154, ember),
+        (1.434, 0, 0, 0.149, 0.143, ember),
+        (1.449, 0, -0.008, 0.127, 0.129, rust),
+        (1.461, 0, -0.018, 0.115, 0.119, wine),
     ],
     ember,
-    28,
-    1,
-    0.7,
+    32,
+    0.92,
+    0.77,
 )
 binding = "Head"
-hood = [
-    (1.407, 0, -0.001, 0.104, 0.113, wine),
-    (1.432, 0, -0.005, 0.147, 0.143, rust),
-    (1.454, 0, -0.01, 0.143, 0.139, ember),
-    (1.474, 0, -0.01, 0.151, 0.149, ember),
-    (1.501, 0, -0.016, 0.146, 0.144, ember),
-    (1.526, 0, -0.022, 0.146, 0.154, ember),
-    (1.55, 0, -0.026, 0.145, 0.153, ember),
-    (1.579, 0, -0.03, 0.142, 0.158, ember),
-    (1.604, 0, -0.031, 0.145, 0.157, ember),
-    (1.645, 0, -0.031, 0.146, 0.16, ember),
-    (1.68, 0, -0.033, 0.139, 0.16, ember),
-    (1.71, 0, -0.044, 0.13, 0.151, ember),
-    (1.735, 0, -0.061, 0.112, 0.133, ember),
-    (1.753, 0, -0.069, 0.086, 0.111, ember),
-    (1.766, 0, -0.079, 0.059, 0.08, ember),
-    (1.77, 0, -0.083, 0.021, 0.045, coral),
+# The inner collar fills the gap under the fleece as the head turns.
+inner_collar = [
+    (1.411, 0, -0.023, 0.124, 0.135, ink),
+    (1.426, 0, -0.035, 0.126, 0.131, navy),
+    (1.442, 0, -0.041, 0.123, 0.134, shale),
+    (1.451, 0, -0.048, 0.119, 0.127, ink),
+    (1.459, 0, -0.045, 0.117, 0.128, navy),
+    (1.472, 0, -0.038, 0.106, 0.119, shale),
+    (1.482, 0, -0.033, 0.096, 0.105, navy),
+    (1.487, 0, -0.032, 0.087, 0.097, ink),
 ]
-loft(hood, ember, 28, 1, 0.45)
-for s in [-1, 1]:
-    tube([(s * w * 0.49, y + d * 0.9, z) for z, _, y, w, d, c in hood[2:-1]], 0.0027, rust)
-    tube([(s * w * 0.5, y + d * 0.91, z + 0.002) for z, _, y, w, d, c in hood[2:-1]], 0.0014, coral, 4)
-ball((0, -0.159, 1.59), (0.132, 0.071, 0.155), obsidian, 24, 15)
+loft([(z, x, y, w * 0.86, d * 0.85, col) for z, x, y, w, d, col in inner_collar], navy, 32, 0.96, 0.74)
 loft(
     [
-        (1.436, 0, -0.131, 0.087, 0.058),
-        (1.46, 0, -0.143, 0.132, 0.074),
-        (1.503, 0, -0.158, 0.124, 0.077),
-        (1.55, 0, -0.168, 0.11, 0.077),
-        (1.586, 0, -0.155, 0.113, 0.093),
-        (1.606, 0, -0.149, 0.099, 0.093),
+        (1.45, 0, -0.034, 0.052, 0.054),
+        (1.482, 0, -0.044, 0.048, 0.052),
+        (1.519, 0, -0.052, 0.054, 0.059),
+        (1.553, 0, -0.057, 0.064, 0.06),
     ],
-    navy,
-    24,
-    0.87,
-    0.55,
+    "af7057",
+    26,
 )
+
+
+def sample(rows, distance):
+    """Smooth nonuniform Hermite interpolation between anatomical sections."""
+    if distance <= rows[0][0]:
+        return rows[0][1:]
+    if distance >= rows[-1][0]:
+        return rows[-1][1:]
+    i = next(i for i in range(len(rows) - 1) if distance <= rows[i + 1][0])
+    q, a, b, r = rows[max(0, i - 1)], rows[i], rows[i + 1], rows[min(len(rows) - 1, i + 2)]
+    step = b[0] - a[0]
+    t = (distance - a[0]) / step
+    return tuple(
+        a[k] * (1 + t * t * (2 * t - 3))
+        + b[k] * t * t * (3 - 2 * t)
+        + step * (b[k] - q[k]) / (b[0] - q[0]) * t * (1 - t) ** 2
+        - step * (r[k] - a[k]) / (r[0] - a[0]) * t * t * (1 - t)
+        for k in range(1, len(a))
+    )
+
+
+def smooth01(x):
+    t = max(0, min(1, x))
+    return t * t * (3 - 2 * t)
+
+
+# Height, half breadth, anterior projection and side-plane falloff in millimetres,
+# relative to the menton. The skull is a continuous curved facial surface.
+cranium = [
+    (0, 6, 122, 9),
+    (2, 14, 134, 18),
+    (6, 22, 142, 24),
+    (13, 33, 146, 34),
+    (20, 41, 147, 45),
+    (27, 49, 145, 53),
+    (35, 55, 145, 62),
+    (45, 61, 147, 70),
+    (54, 64, 146.5, 75),
+    (68, 67, 146.5, 78),
+    (78, 70, 147, 83),
+    (92, 71.5, 147.7, 87),
+    (103, 71, 147, 87),
+    (118, 70, 149, 87),
+    (132, 71, 151.5, 89),
+    (151, 71, 150, 90),
+    (167, 70, 145, 86),
+    (185, 67, 137, 80),
+    (200, 59, 124, 64),
+    (216, 37, 94, 48),
+    (223, 16, 72, 27),
+]
+chin_z = 1.486
+eye_z = 111
+lip_z = 43
+face_uv = {}
+
+
+def gaussian(x, y, sx, sy):
+    return math.exp(-((x / sx) ** 2 + (y / sy) ** 2))
+
+
+def relief(x, h):
+    """Orbit, cheek, bridge, alae, philtrum, lips, mental crease and chin."""
+    ax = abs(x)
+    eye = h - eye_z
+    lip = h - lip_z
+    value = 0
+    brow = eye - 16 + ((ax - 32) * 0.115) ** 2
+    value += 5.2 * gaussian(ax - 28, brow, 22, 7)
+    value += 1.6 * gaussian(x, eye - 13, 9, 12)
+    value -= 6.1 * gaussian(ax - 31, eye + 1, 19.6, 10.7)
+    value += 4.2 * gaussian(ax - 31, eye, 12, 5.6)
+    value += 1.4 * gaussian(ax - 31, eye - 4.8 + (ax - 31) ** 2 * 0.017, 13, 1.7)
+    value -= 0.96 * gaussian(ax - 31, eye - 7 + (ax - 31) ** 2 * 0.012, 13, 1.4)
+    value += 1.33 * gaussian(ax - 32, eye + 6 - (ax - 31) ** 2 * 0.014, 13, 2.4)
+    value += 3.6 * gaussian(ax - 43, eye + 21, 17, 14)
+    value -= 2.45 * gaussian(ax - 48, h - 56, 16, 17)
+    value += 3.5 * gaussian(x, h - 109, 9.6, 20)
+    value += 13 * gaussian(x, h - 88, 9, 21)
+    value += 18.5 * gaussian(x, h - 75.4, 10.2, 9.7)
+    value += 8.5 * gaussian(ax - 11.4, h - 70.5, 6.2, 5.3)
+    value -= 3.0 * gaussian(ax - 8.8, h - 69.1, 3.7, 2)
+    value += 4.6 * gaussian(x, h - 66.7, 3.1, 3.8)
+    value -= 1.8 * gaussian(ax - 16.6, h - 70, 2.6, 5.1)
+    value -= 2.8 * gaussian(x, h - 61, 13, 3.4)
+    value += 1.05 * gaussian(ax - 4, h - 55, 2.6, 6.7)
+    value -= 1.37 * gaussian(x, h - 56, 3.4, 6.3)
+    value += 3.5 * gaussian(x, lip + 1, 23, 14)
+    value -= 1.6 * gaussian(ax - (29 - 0.46 * (h - 42)), h - 52, 3.6, 13)
+    split = lip - 0.65 * math.cos(x * 0.29) + 0.92 * (x / 23) ** 2
+    value += 3.95 * gaussian(x, split - 3.25, 18.5, 3.9)
+    value += 4.5 * gaussian(x, split + 4.1, 16.2, 4)
+    value -= 2.0 * gaussian(x, split, 20, 1.02)
+    value -= 2.61 * gaussian(ax - 22, split, 4.7, 3.8)
+    value -= 2.43 * gaussian(x, h - 31, 16, 3.7)
+    value += 2.2 * gaussian(x, h - 17.6, 15, 9)
+    return value
+
+
+def portrait_uv(x, h):
+    # Portrait landmarks follow the same geometry stations as the face.
+    y_px, center, scale = sample(image_landmarks, h)
+    return ((center + x * scale) / portrait_width, 1 - max(1.0, y_px) / portrait_height)
+
+
+portrait_width = 1254
+portrait_height = 1254
+image_landmarks = [
+    (0, 1217, 632, 5.94),
+    (25, 1065, 635, 5.97),
+    (43, 955, 637, 5.98),
+    (52, 900, 637, 5.99),
+    (69, 795, 636, 5.97),
+    (75, 756, 635, 5.97),
+    (92, 656, 632.5, 5.91),
+    (111, 540, 632, 5.98),
+    (128, 435, 631, 5.94),
+    (152, 289, 629, 6.01),
+    (189, 67, 628, 6.04),
+    (200, 9, 627, 6.16),
+    (224, 3, 627, 6.16),
+]
+# Denser contour spacing around the lips, nostrils and eyes.
+latitude = [i * 2.4 for i in range(13)]
+latitude += [30 + i * 1.35 for i in range(70)]
+latitude += [126 + i * 3.15 for i in range(31)]
+surface_id = SKIN
+previous = None
+for h in latitude:
+    width, depth, recede = sample(cranium, h)
+    row = []
+    for j in range(73):
+        arc = (j / 36 - 1) * 1.5
+        x = width * sin(arc)
+        curve = recede * (1 - cos(arc)) ** 1.16
+        d = depth - curve + relief(x, h)
+        d += 0.43 * sin(0.15 * h + 0.035 * x) * math.tanh(0.04 * x)
+        p = (x * 0.001, -d * 0.001, chin_z + h * 0.001)
+        idx = vert(p, "ffffff")
+        face_uv[idx] = portrait_uv(x, h)
+        val = 1 - 0.27 * smooth01((abs(arc) - 0.81) / 0.69)
+        val *= 0.72 + 0.28 * smooth01((h - 1) / 9)
+        colors[idx] = (val, val, val, 1)
+        row.append(idx)
+    if previous:
+        for j in range(1, len(row)):
+            face(previous[j - 1], previous[j], row[j], row[j - 1])
+    previous = row
+surface_id = CLOTH
+
+# The hood wraps around the skull with a real aperture and a folded dark lining.
+hood_rows = [
+    (1.415, 0.106, 0.11, 0.033, -0.126),
+    (1.441, 0.131, 0.135, 0.081, -0.145),
+    (1.471, 0.13, 0.128, 0.111, -0.15),
+    (1.511, 0.131, 0.124, 0.119, -0.148),
+    (1.55, 0.13, 0.124, 0.12, -0.14),
+    (1.60, 0.128, 0.123, 0.121, -0.138),
+    (1.65, 0.123, 0.118, 0.115, -0.144),
+    (1.685, 0.117, 0.105, 0.098, -0.162),
+    (1.712, 0.099, 0.081, 0.073, -0.175),
+    (1.73, 0.081, 0.054, 0.049, -0.177),
+    (1.739, 0.064, 0.023, 0.024, -0.168),
+    (1.745, 0.048, -0.008, 0, -0.14),
+    (1.751, 0.012, -0.051, 0, -0.091),
+]
+
+
+def shell(z, a):
+    w, back, rim, front = sample(hood_rows, z)
+    rim = max(0.0, rim)
+    x = w * sin(a * pi * 0.89)
+    if abs(a) > 0.55:
+        t = (abs(a) - 0.55) / 0.45
+        x = math.copysign(w + (rim - w) * t * t, a)
+    y = front + (back - front) * cos(a * pi * 0.5) ** 1.54
+    p = V((x, y, z))
+    amount = cos(a * pi * 0.5) ** 0.8
+    wrinkle = noise(p * 29) * 0.0047 + sin(a * 11 + z * 104) * 0.0026 + noise(p * 54) * 0.0019
+    return p + V((a * wrinkle * amount, wrinkle * amount, 0))
+
+
+previous = None
+for l in range(36):
+    z = 1.751 - 0.336 * ((35 - l) / 35) ** 1.24
+    row = []
+    for j in range(45):
+        a = 1 - j / 22
+        p = shell(z, a)
+        c = ember if abs(a) < 0.953 else rust
+        row.append(vert(p, c, 0.98 + 0.16 * noise(p * 16)))
+    if previous:
+        for j in range(1, len(row)):
+            face(previous[j - 1], previous[j], row[j], row[j - 1])
+    previous = row
+face(*previous[:-1])
 for s in [-1, 1]:
-    tube([(0, -0.254, 1.583), (s * 0.059, -0.235, 1.565), (s * 0.101, -0.207, 1.558)], 0.004, ash)
-    tube([(0, -0.255, 1.575), (s * 0.059, -0.236, 1.556), (s * 0.101, -0.204, 1.548)], 0.003, ink)
-    tube([(s * 0.12, -0.163, 1.528), (s * 0.113, -0.184, 1.469), (s * 0.092, -0.183, 1.412)], 0.0036, rubber)
-    tube([(s * 0.092, -0.183, 1.412), (s * 0.088, -0.181, 1.399)], 0.006, amber)
-for k in [0, 1]:
-    reflective = bool(k)
-    sections = []
-    for ratio, mult, c in [
-        (-1, 0.82, "592c1e"),
-        (-0.8, 0.97, "693a24"),
-        (-0.35, 1, "b56e35"),
-        (-0.13, 1, "381f20"),
-        (0.04, 1, "57301d"),
-        (0.44, 1, "ce8747"),
-        (0.82, 0.99, "fac470"),
-        (1, 0.85, "df8e47"),
-    ]:
-        sections.append(
-            (
-                1.635 + ratio * (0.038 if k else 0.049),
-                0,
-                -0.192 - 0.009 * k,
-                mult * (0.116 - 0.006 * k),
-                mult * 0.059,
-                c if k else rubber,
+    tube([shell(1.451 + 0.283 * i / 24, s * 0.19) for i in range(25)], 0.0021, rust)
+    tube([shell(1.451 + 0.283 * i / 24, s * 0.203) for i in range(25)], 0.00105, coral, 4)
+    tube([shell(1.44 + 0.296 * i / 24, s * 0.71) for i in range(25)], 0.0018, wine, 5)
+    tube(
+        [
+            (s * 0.116, -0.157, 1.487),
+            (s * 0.099, -0.164, 1.436),
+            (s * 0.071, -0.176, 1.375),
+            (s * 0.067, -0.177, 1.346),
+        ],
+        0.0024,
+        ink,
+    )
+    tube([(s * 0.069, -0.176, 1.367), (s * 0.066, -0.177, 1.345)], 0.0047, web)
+    tube([(s * 0.066, -0.177, 1.345), (s * 0.065, -0.178, 1.34)], 0.0037, amber)
+
+
+def furline(a):
+    return V(
+        (
+            0.127 * cos(a) * (0.98 + 0.02 * sin(3 * a)),
+            -0.14 - 0.024 * sin(a) + 0.006 * cos(3 * a),
+            1.595 + 0.137 * sin(a),
+        )
+    )
+
+
+def ribbon(points, widths, side, color, shades):
+    last = None
+    for k, p in enumerate(points):
+        u = V(side) * widths[k]
+        left, right = vert(p - u, color, shades[k]), vert(p + u, color, shades[k])
+        if last is not None:
+            face(last[0], last[1], right, left)
+        last = (left, right)
+
+
+# Layered fleece liner, woven trim and individual swept guard hairs.
+surface_id = HAIR
+loft(
+    [
+        (1.444, 0, -0.031, 0.087, 0.098),
+        (1.461, 0, -0.043, 0.108, 0.11),
+        (1.497, 0, -0.035, 0.119, 0.075),
+        (1.544, 0, -0.029, 0.122, 0.061),
+        (1.594, 0, -0.029, 0.119, 0.057),
+        (1.641, 0, -0.031, 0.117, 0.071),
+        (1.681, 0, -0.048, 0.109, 0.077),
+        (1.708, 0, -0.067, 0.094, 0.086),
+        (1.731, 0, -0.063, 0.066, 0.09),
+        (1.742, 0, -0.061, 0.042, 0.046),
+    ],
+    "231f1e",
+    32,
+    0.9,
+    0.32,
+)
+trim = [furline(-0.93 + (pi + 1.86) * t / 78) for t in range(79)]
+tube(trim, 0.0234, "513d30", 13)
+tube([v + V((0, 0.018, 0)) for v in trim], 0.021, "3e2f27", 9)
+for i in range(4010):
+    angle = TAU * i / 4010 + rng.uniform(-0.01, 0.01)
+    if sin(angle) < -0.835:
+        continue
+    tangent = V((cos(angle), 0, sin(angle)))
+    vertical = V((-sin(angle), 0, cos(angle)))
+    forward = V((0, -1, 0))
+    b = rng.uniform(-0.38, 3.37) if i % 3 else rng.uniform(0.88, 2.16)
+    normal = tangent * cos(b) + forward * sin(b)
+    root = furline(angle) + normal * rng.uniform(0.019, 0.0247)
+    wave = 0.003 * cos(angle * 52) + 0.0018 * sin(angle * 34)
+    long_hair = rng.random() < 0.29
+    length = (rng.uniform(0.017, 0.032) if long_hair else rng.uniform(0.008, 0.019)) + wave
+    if cos(b) < -0.5 and sin(angle) < 0.65:
+        length *= 0.47
+    sweep = vertical * (rng.uniform(-0.004, 0.004) + 0.0087 * sin(angle * 3)) + V((0, -0.009, -0.016))
+    width = rng.uniform(0.0002, 0.00066) if long_hair else rng.uniform(0.00064, 0.00143)
+    color = rng.choice(["684835", "92755a", "967254", "a37c54", "805f44", "b59369", "705139", "a79273"])
+    path = [
+        root,
+        root + normal * length * 0.56 + sweep * 0.24,
+        root + normal * length * 0.85 + sweep * 0.61,
+        root + normal * length + sweep,
+    ]
+    side = vertical + normal.cross(vertical) * rng.uniform(-0.82, 0.82)
+    ribbon(path, [width, width * 0.89, width * 0.49, width * 0.023], side, color, [0.57, 0.87, 1.09, 1.31])
+# A compressed fleece tube with diagonal seams and gathering under the jaw.
+surface_id = CLOTH
+knit = [
+    (1.403, -0.045, 0.119, 0.109),
+    (1.415, -0.043, 0.118, 0.117),
+    (1.424, -0.042, 0.123, 0.129),
+    (1.434, -0.042, 0.124, 0.128),
+    (1.441, -0.044, 0.124, 0.133),
+    (1.448, -0.039, 0.12, 0.126),
+    (1.455, -0.041, 0.121, 0.133),
+    (1.464, -0.038, 0.114, 0.124),
+    (1.473, -0.042, 0.106, 0.128),
+    (1.479, -0.042, 0.099, 0.119),
+    (1.483, -0.042, 0.093, 0.116),
+    (1.486, -0.043, 0.087, 0.103),
+]
+rows = []
+for j, (z, y, w, d) in enumerate(knit):
+    row = []
+    for i in range(48):
+        a = i * TAU / 48
+        x = cos(a)
+        k = sin(a)
+        p = V((w * x, y + d * k, z + x * 0.004 + 0.0035 * cos(9 * a + j * 0.63)))
+        p.y += noise(p * 53) * 0.007
+        p.z += noise(p * 20) * 0.003
+        row.append(
+            vert(
+                p,
+                [ink, navy, ink, "303941", "323943", ink, "2e3940", ink, navy, ink, ash, ink][j],
+                0.96 + 0.12 * sin(a * 9),
             )
         )
-    rings = loft(sections, ink, 28, 0.75)
-    for ring in rings:
-        for idx in ring:
-            x, y, z = vertices[idx]
-            z += max(0, 1 - abs(x) * 36) ** 2 * max(0, 1.636 - z) * 0.51
-            vertices[idx] = (x, y + x * x * 1.16, z)
-reflective = False
-tube([(-0.062, -0.241, 1.659), (-0.04, -0.245, 1.661), (-0.022, -0.247, 1.662)], 0.0016, cream, 4)
+    if rows:
+        bridge(rows[-1], row)
+    rows.append(row)
+for i in range(39):
+    a = -2.43 + i * 0.044
+    b = 0.00085
+    p1 = (0.118 * cos(a), -0.046 + 0.136 * sin(a), 1.441 + cos(a) * 0.004 + 0.0035 * cos(9 * a + 2.52))
+    p2 = (
+        0.114 * cos(a + 0.012),
+        -0.047 + 0.128 * sin(a + 0.012),
+        1.447 + cos(a + 0.012) * 0.004 + 0.0035 * cos(9 * a + 3.15),
+    )
+    tube([p1, p2], b, "454c51", 4)
+for z in [1.432, 1.458]:
+    tube(
+        [
+            (0.12 * cos(a), -0.044 + 0.129 * sin(a), z + 0.011 * cos(a) + 0.002 * sin(6 * a))
+            for a in [-2.55 + j * 0.088 for j in range(22)]
+        ],
+        0.00174,
+        web,
+        5,
+    )
 
-
-def halo(a):
-    return V((0.143 * cos(a), -0.132 - 0.031 * sin(a), 1.606 + 0.149 * sin(a)))
-
-
-tube(circle(halo, 48), 0.034, "8a6a49", 10, True)
-# Blended tufts around the hood break the silhouette in the close-up camera.
-for i in range(850):
-    a = TAU * i / 850
-    b = rng.uniform(-2.4, 2.5)
-    u = V((cos(a), 0, sin(a)))
-    v = V((-sin(a), 0, cos(a)))
-    w = V((0, -1, 0))
-    normal = u * cos(b) + w * sin(b)
-    p = halo(a) + normal * rng.uniform(0.024, 0.035)
-    width = rng.uniform(0.004, 0.011)
-    length = rng.uniform(0.009, 0.032)
-    color = rng.choice(["ae8760", "c49c73", "dcc19b", "ccac88", "9d7754", "d9b792"])
-    tip = p + normal * length + v * rng.uniform(-0.013, 0.013) + V((0, 0, -0.011))
-    lateral = normal.cross(v) * width
-    ids = [
-        vert(p + v * width, color, 0.46),
-        vert(p + lateral, color, 0.57),
-        vert(p - v * width, color, 0.58),
-        vert(tip, color, 1.33),
-    ]
-    face(ids[0], ids[1], ids[3])
-    face(ids[1], ids[2], ids[3])
-    face(ids[2], ids[0], ids[3])
+surface_id = HAIR
+# Tapered, layered locks swept back from a slightly off-centre part.
+hair_palette = ["2e211f", "1d1716", "402c24", "322321", "241c1a", "2e221f", "533729"]
+for s in [-1, 1]:
+    tube(
+        [
+            (s * 0.047, -0.109, 1.684),
+            (s * 0.068, -0.1, 1.65),
+            (s * 0.078, -0.103, 1.613),
+            (s * 0.079, -0.096, 1.575),
+            (s * 0.077, -0.093, 1.526),
+            (s * 0.065, -0.097, 1.466),
+        ],
+        [0.021, 0.025, 0.025, 0.029, 0.025, 0.021],
+        "271d19",
+        16,
+    )
+    for i in range(96):
+        offset = rng.uniform(-0.016, 0.016)
+        d = rng.uniform(-0.023, 0.014)
+        start = 1.67 + rng.uniform(-0.023, 0.031)
+        length = rng.uniform(0.132, 0.26) if s > 0 else rng.uniform(0.165, 0.31)
+        wave = rng.random() * TAU
+        width = rng.uniform(0.00062, 0.0025)
+        hue = rng.choice(hair_palette)
+        if i < 17:
+            offset -= 0.009
+            d -= 0.022
+            width *= 0.24
+            hue = rng.choice(["704c3a", "553b2e", "88634c", "50301b"])
+        points = []
+        radii = []
+        brightness = []
+        for j in range(13):
+            u = j / 12
+            z = start - length * u
+            x = s * (
+                0.078
+                + offset
+                - 0.013 * smooth01((z - 1.612) / 0.069)
+                + 0.004 * sin(u * 7 + wave)
+                + 0.006 * cos(u * 4.5)
+            )
+            y = -0.126 + d + 0.007 * cos(9 * u + wave) - 0.052 * smooth01((1.548 - z) / 0.093)
+            y += 0.018 * smooth01((z - 1.635) / 0.061)
+            points.append(V((x, y, z)))
+            radii.append(width * (1 - u**3) + 0.000022)
+            brightness.append(0.52 + 0.48 * sin(u * pi) + 0.15 * cos(u * 9 + wave))
+        ribbon(points, radii, V((1, 0.21 * s, 0)), hue, brightness)
+    for i in range(63):
+        offset = rng.uniform(-0.01, 0.011)
+        w = rng.uniform(0.00024, 0.0016)
+        start = rng.uniform(-0.017, 0.019)
+        d = rng.uniform(-0.013, 0.008)
+        wave = rng.random() * TAU
+        points = []
+        for j in range(12):
+            u = j / 11
+            x = start * (1 - u) + s * 0.086 * u
+            y = -0.143 + d + 0.058 * u * u
+            z = 1.683 + offset - 0.082 * u**2 + 0.017 * sin(pi * u) + 0.002 * cos(8 * u + wave)
+            points.append(V((x, y, z)))
+        ribbon(
+            points,
+            [w * (1 - 0.94 * j / 11) for j in range(12)],
+            V((0.34 * s, -0.22, 1)),
+            rng.choice(hair_palette),
+            [1.04] * 12,
+        )
+# Fine wind-lifted stray hairs along one temple and the cheek.
+for i in range(52):
+    s = 1 if i < 17 else -1
+    start = rng.uniform(0.014, 0.048)
+    wave = rng.random() * TAU
+    length = rng.uniform(0.056, 0.235)
+    path = []
+    for j in range(15):
+        u = j / 14
+        z = 1.677 - u * length
+        x = s * (start + (0.067 - start) * sin(u * pi * 0.7) + 0.007 * cos(u * 9 + wave))
+        y = -0.147 - 0.008 * sin(wave) + 0.014 * u - 0.058 * smooth01((1.55 - z) / 0.084)
+        path.append(V((x, y, z)))
+    width = rng.uniform(0.00012, 0.00032)
+    ribbon(
+        path,
+        [width * (1 - j / 15) for j in range(15)],
+        V((1, -0.1, 0.2)),
+        rng.choice(hair_palette),
+        [1.37] * 15,
+    )
+surface_id = CLOTH
 
 for s, side in [(-1, ".L"), (1, ".R")]:
     upper, lower, hand = [part + side for part in ("UpperArm", "Forearm", "Hand")]
@@ -489,16 +875,18 @@ for s, side in [(-1, ".L"), (1, ".R")]:
     )
     for j in range(4):
         y = -0.142 + j * 0.023
-        z = 0.692 + [0.008, 0, 0.006, 0.018][j]
+        z = 0.679 + [0.009, 0, 0.008, 0.022][j] + (0.006 if s > 0 else 0)
         tube(
             [
                 (s * 0.272, y + 0.019, 0.764),
-                (s * 0.273, y, 0.733),
-                (s * 0.26, y - 0.006, z + 0.007),
-                (s * 0.243, y - 0.002, z),
-                (s * 0.232, y + 0.004, z + 0.013),
+                (s * (0.271 - j * 0.001), y, 0.737),
+                (s * (0.266 - 0.003 * j), y - 0.004, z + 0.025),
+                (s * (0.254 - 0.005 * j), y - 0.005, z + 0.013),
+                (s * (0.236 - 0.005 * j), y - 0.003, z + 0.004),
+                (s * (0.222 - 0.006 * j), y + 0.002, z + 0.007),
+                (s * (0.218 - 0.006 * j), y + 0.003, z + 0.012),
             ],
-            [0.016, 0.016, 0.014, 0.013, 0.009],
+            [0.014, 0.014, 0.013, 0.0122, 0.0119, 0.0102, 0.005],
             ink,
             9,
         )
@@ -950,7 +1338,7 @@ for s in [-1, 1]:
         tube([(s * 0.143, 0.299, z), (s * 0.12, 0.336, z), (0, 0.338, z)], 0.003, web)
 # Left side insulated bottle.
 x, y = -0.197, 0.224
-reflective = True
+surface_id = METAL
 loft(
     [
         (1.001, x, y, 0.042, 0.044, ash),
@@ -962,7 +1350,7 @@ loft(
     steel,
     18,
 )
-reflective = False
+surface_id = CLOTH
 loft([(1.208, x, y, 0.031, 0.031), (1.229, x, y, 0.032, 0.032), (1.234, x, y, 0.026, 0.026)], rubber, 18)
 tube(
     [(x - 0.022, y, 1.234), (x - 0.022, y, 1.248), (x + 0.021, y, 1.248), (x + 0.021, y, 1.232)], 0.0048, ink
@@ -988,7 +1376,7 @@ def axe(t):
     return (0.181 + 0.047 * t, 0.297 + 0.012 * t, 0.872 + 0.546 * t)
 
 
-reflective = True
+surface_id = METAL
 tube(
     [axe(t) for t in [0, 0.088, 0.203, 0.68, 0.972, 1]], [0.005, 0.013, 0.014, 0.014, 0.017, 0.015], steel, 10
 )
@@ -1004,7 +1392,7 @@ tube(
     ash,
     8,
 )
-reflective = False
+surface_id = CLOTH
 tube([axe(0.07), axe(0.25), axe(0.34)], 0.0175, rubber, 10)
 for j in range(6):
     t = 0.097 + 0.04 * j
@@ -1035,7 +1423,7 @@ for i in range(5):
         circle(lambda a, z=z: (-0.153 + 0.049 * cos(a), 0.369 + 0.022 * sin(a), z), 18), 0.005, rust, 5, True
     )
 for dx, dy, dz, c in [(-0.145, 0.369, 1.238, brass), (0.128, 0.366, 1.165, ash)]:
-    reflective = True
+    surface_id = METAL
     tube(
         circle(
             lambda a, dx=dx, dy=dy, dz=dz: (
@@ -1050,10 +1438,218 @@ for dx, dy, dz, c in [(-0.145, 0.369, 1.238, brass), (0.128, 0.366, 1.165, ash)]
         7,
         True,
     )
-    reflective = False
+    surface_id = CLOTH
     tube([(dx + 0.017, dy + 0.009, dz - 0.012), (dx + 0.026, dy + 0.009, dz + 0.022)], 0.0064, web, 7)
 
-# All geometry uses the same skeleton and two materials to keep render submissions low.
+# Buckle tabs, rivets, hand-repaired webbing and a frayed shoulder strap.
+binding = "Body"
+for s in [-1, 1]:
+    near = [
+        (s * x, y, z)
+        for x, y, z in [
+            (0.127, -0.123, 1.389),
+            (0.129, -0.152, 1.346),
+            (0.131, -0.175, 1.278),
+            (0.131, -0.178, 1.222),
+            (0.142, -0.157, 1.187),
+            (0.151, -0.127, 1.155),
+        ]
+    ]
+    for shift in [-0.016, 0.016]:
+        buckle_loop([(x + shift, y, z) for x, y, z in near], 0.0021, moss)
+    for z, y in [(1.198, -0.168), (1.266, -0.176), (1.304, -0.171)]:
+        box((s * 0.132, y, z), (0.04, 0.006, 0.007), canvas, 0.28, 8)
+    for i in range(7):
+        tube(
+            [(s * 0.102 + i * s * 0.0013, -0.189, 1.215), (s * 0.109 + i * s * 0.001, -0.186, 1.203)],
+            0.00082,
+            stone,
+            4,
+        )
+# Personal locator clipped to the left shoulder with a cable to the transmitter.
+x = -0.135
+box((x, -0.173, 1.321), (0.064, 0.038, 0.093), rubber, 0.54)
+box((x, -0.195, 1.324), (0.056, 0.018, 0.077), ink, 0.56)
+for i in range(6):
+    box((x, -0.205, 1.335 - i * 0.006), (0.043, 0.006, 0.0033), web, 0.34, 8)
+box((x - 0.014, -0.205, 1.349), (0.012, 0.004, 0.005), amber)
+box((x + 0.016, -0.205, 1.349), (0.012, 0.004, 0.005), rust)
+box((x - 0.032, -0.18, 1.323), (0.009, 0.016, 0.028), web)
+tube([(x + 0.019, -0.17, 1.358), (x + 0.019, -0.17, 1.379)], 0.007, obsidian)
+tube(
+    [
+        (x, -0.168, 1.292),
+        (x - 0.012, -0.196, 1.239),
+        (x - 0.054, -0.162, 1.187),
+        (x - 0.072, -0.114, 1.202),
+        (x - 0.073, -0.087, 1.273),
+        (x - 0.052, -0.071, 1.331),
+    ],
+    0.004,
+    rubber,
+    6,
+)
+tube(
+    [
+        (x - 0.036 + 0.019 * cos(j * 0.38), -0.167 - 0.023 * sin(j * 0.38), 1.256 - 0.00185 * j)
+        for j in range(26)
+    ],
+    0.0021,
+    web,
+    5,
+)
+# Wind flap, double topstitching, oxidised zip slider and an elastic pull.
+binding = torso_weight
+closure = [
+    (0, -0.172, 0.825),
+    (0, -0.169, 0.862),
+    (0, -0.167, 0.895),
+    (0, -0.153, 0.972),
+    (0, -0.152, 1.046),
+    (0, -0.157, 1.091),
+    (0, -0.165, 1.149),
+    (0, -0.186, 1.197),
+    (0, -0.192, 1.24),
+    (0, -0.178, 1.274),
+    (0, -0.163, 1.318),
+    (0, -0.153, 1.356),
+    (0, -0.152, 1.41),
+]
+loft(
+    [
+        (z, 0.003, y, 0.019, 0.006, c)
+        for (_, y, z), c in zip(
+            closure, [rust, ember, ember, ember, rust, wine, rust, ember, ember, coral, rust, ember, rust]
+        )
+    ],
+    ember,
+    10,
+    0.27,
+)
+for dx, c in [(-0.012, wine), (0.016, rust), (0.008, rust)]:
+    buckle_loop([(dx, y - 0.007, z) for _, y, z in closure], 0.00185, c)
+for j in range(19):
+    z = 1.288 + j * 0.0054
+    y = sample([(q[2], q[1]) for q in closure], z)[0]
+    tube([(-0.009, y - 0.011, z), (-0.004, y - 0.012, z + 0.0005)], 0.00095, web, 4)
+box((-0.006, -0.162, 1.376), (0.016, 0.009, 0.02), steel, 0.32)
+tube(
+    [
+        (-0.008, -0.167, 1.375),
+        (-0.02, -0.174, 1.329),
+        (-0.015, -0.175, 1.32),
+        (-0.01, -0.171, 1.323),
+        (-0.003, -0.169, 1.376),
+    ],
+    0.0022,
+    rubber,
+    5,
+)
+tube([(-0.015, -0.175, 1.318), (-0.018, -0.175, 1.338)], 0.0045, "ae7649", 6)
+# Small tears in the shell, sewn repair and a compact stitched patch on the forearm.
+binding = "Forearm.L"
+tube(
+    [(-0.27, -0.102, 0.934), (-0.276, -0.097, 0.944), (-0.278, -0.103, 0.969), (-0.283, -0.093, 0.978)],
+    0.0032,
+    wine,
+    6,
+)
+for j in range(7):
+    z = 0.937 + j * 0.006
+    dx = -0.272 - j * 0.0012
+    edge = -0.099 + 0.004 * sin(7 * j)
+    tube(
+        [(dx - 0.008, edge, z), (dx, edge - 0.006, z + 0.0036), (dx + 0.007, edge, z + 0.008)],
+        0.00107,
+        sand,
+        4,
+    )
+binding = "Forearm.R"
+box((0.326, -0.04, 0.951), (0.009, 0.071, 0.091), rust, 0.56)
+box((0.331, -0.04, 0.951), (0.004, 0.063, 0.081), "703e2a", 0.39)
+for i in range(5):
+    tube([(0.335, -0.063, 0.93 + i * 0.01), (0.335, -0.013, 0.95 + i * 0.009)], 0.00113, moss, 5)
+# Extra gear lashed diagonally to the outside pocket.
+binding = "Pack"
+for j in range(3):
+    dx = 0.013 * j
+    tube(
+        [
+            (-0.14 + dx, 0.36, 1.069),
+            (-0.058 + dx, 0.375, 1.03),
+            (0.014 + dx, 0.374, 1.028),
+            (0.126 + dx, 0.363, 1.049),
+        ],
+        0.0028,
+        web,
+    )
+for s in [-1, 1]:
+    for j in range(8):
+        z = 1.171 + 0.009 * j
+        tube([(s * 0.087, 0.373, z), (s * 0.086, 0.373, z + 0.0047)], 0.00088, sand, 4)
+        tube([(s * 0.112, 0.373, z), (s * 0.113, 0.373, z + 0.0047)], 0.00088, sand, 4)
+    for j in range(6):
+        x = s * (0.054 + j * 0.019)
+        y = 0.337 + (0.004 if abs(x) < 0.11 else -0.008)
+        tube([(x, y, 0.922), (x + s * 0.008, y, 0.923)], 0.00132, olive, 4)
+for j in range(18):
+    x = -0.20 + j * 0.022
+    z = roll_z - 0.013 + 0.003 * sin(x * 29)
+    tube([(x, 0.342, z), (x + 0.01, 0.342, z + 0.0013)], 0.0014, "b5997a", 4)
+
+
+# Apply the final garment fit and body proportions in bind space. Hardware follows its parent fabric.
+def fit_point(point, bone, facial=False):
+    x, y, z = point
+    if facial:
+        return point
+    if bone == "Head":
+        narrow = smooth01((abs(x) - 0.078) / 0.045)
+        x *= 1 - 0.082 * narrow
+        y -= 0.009 * max(0, min(1, (y + 0.075) / 0.17))
+        return (x, y, z)
+    if bone == "Pack":
+        x *= 0.915
+        z += 0.033 * x + 0.0036 * sin(32 * x) + 0.002 * sin(11 * y + 36 * x)
+        y -= 0.018 + 0.009 * sin(9 * x) * cos(9 * z)
+        return (x, y, z)
+    if bone.startswith(("Thigh", "Foot", "Shin")):
+        return (x * 0.918, y * 0.931, z)
+    if bone.startswith(("Forearm", "UpperArm", "Hand")):
+        # Leave the broad palms relaxed, each wrist resting at a slightly different angle.
+        f = smooth01((0.821 - z) / 0.143)
+        y += f * (-0.012 if x < 0 else 0.009)
+        x += f * (-0.003 if x < 0 else 0.004)
+        return (x * 0.86, y * 0.878, z)
+    taper = 0.916 - 0.051 * smooth01((z - 0.856) / 0.245)
+    return (x * taper, y * 0.89, z)
+
+
+for i, v in enumerate(vertices):
+    main = max(weights[i], key=weights[i].get)
+    vertices[i] = fit_point(v, main, i in face_uv)
+    if i in face_uv or main == "Head":
+        continue
+    # Uneven deposits on fabric and the wet, abraded lower edges of the trousers.
+    x, y, z = vertices[i]
+    p = V((x, y, z))
+    worn = noise(p * 67) + 0.42 * noise(p * 150)
+    rain = smooth01((0.38 - z) / 0.25)
+    sun = max(0, worn - 0.27) * 0.087
+    mud = 0.23 * rain * max(0, worn + 0.3)
+    grain = 0.93 + 0.18 * noise(p * 137) + 0.13 * noise(p * 367)
+    r, g, b, _ = colors[i]
+    colors[i] = (
+        min(1, r * grain + sun * 0.96 + mud * 0.19),
+        min(1, g * grain + sun * 0.8 + mud * 0.135),
+        min(1, b * grain + sun * 0.69 + mud * 0.087),
+        1,
+    )
+for name, (parent, center) in list(bones.items()):
+    bones[name] = (parent, fit_point(center, name))
+
+
+# All geometry uses the same skeleton and four materials to keep render submissions low.
 mesh = bpy.data.meshes.new("Mara_Expedition")
 mesh.from_pydata(vertices, [], faces)
 mesh.update()
@@ -1071,13 +1667,27 @@ for v in mesh.vertices:
         hit, _, _, distance = tree.ray_cast(v.co + n * 0.001, d, 0.082)
         if hit is not None:
             occlusion += 1 - distance / 0.082
-    gain = max(0.31, 1.083 - occlusion * 0.041)
+    gain = (
+        max(0.31, 1.083 - occlusion * 0.041)
+        if v.index not in face_uv
+        else max(0.76, 1.015 - occlusion * 0.012)
+    )
     r, g, b, _ = colors[v.index]
     colors[v.index] = (r * gain, g * gain, b * gain, 1)
 attr = mesh.color_attributes.new(name="Pigment", type="BYTE_COLOR", domain="POINT")
 attr.data.foreach_set("color", [c for row in colors for c in row])
 mesh.color_attributes.active_color = attr
-for name, rough, metallic in [("Waxed canvas and nylon", 0.79, 0.0), ("Fittings and visor", 0.25, 0.42)]:
+uv_map = mesh.uv_layers.new(name="Surface")
+for loop in mesh.loops:
+    vi = loop.vertex_index
+    x, y, z = vertices[vi]
+    uv_map.data[loop.index].uv = face_uv.get(vi, ((x * 0.91 + y * 0.43) * 2.7, (z * 0.95 - y * 0.29) * 3.8))
+for name, rough, metallic in [
+    ("Waxed canvas and nylon", 0.79, 0.0),
+    ("Hardware", 0.25, 0.42),
+    ("Face", 0.59, 0),
+    ("Hair", 0.82, 0),
+]:
     material = bpy.data.materials.new(name)
     material.use_nodes = True
     nt = material.node_tree
@@ -1086,8 +1696,21 @@ for name, rough, metallic in [("Waxed canvas and nylon", 0.79, 0.0), ("Fittings 
     vc.layer_name = attr.name
     vc.location = (-530, 220)
     nt.links.new(vc.outputs["Color"], shader.inputs["Base Color"])
+    shader.inputs["Base Color"].default_value = (1, 1, 1, 1)
     shader.inputs["Roughness"].default_value = rough
     shader.inputs["Metallic"].default_value = metallic
+    if name == "Face":
+        portrait = ROOT / "public/images/face.png"
+        if portrait.is_file():
+            skin_map = nt.nodes.new("ShaderNodeTexImage")
+            skin_map.image = bpy.data.images.load(str(portrait))
+            skin_map.image.pack()
+            skin_map.location = (-530, -160)
+            nt.links.new(skin_map.outputs["Color"], shader.inputs["Base Color"])
+            shader.inputs["Subsurface Weight"].default_value = 0.09
+            shader.inputs["Subsurface Scale"].default_value = 0.006
+        else:
+            raise RuntimeError("Missing the UV portrait at public/images/face.png")
     obj.data.materials.append(material)
 for polygon, m in zip(mesh.polygons, materials):
     polygon.use_smooth = len(polygon.vertices) <= 4
@@ -1300,6 +1923,8 @@ bpy.context.view_layer.update()
 bpy.context.preferences.filepaths.save_version = 0
 bpy.ops.wm.save_as_mainfile(filepath=str(Path(__file__).with_name("Mara.blend")), compress=True)
 bpy.ops.export_scene.gltf(
+    export_image_format="NONE",
+    export_vertex_color="ACTIVE",
     filepath=str(OUTPUT),
     export_format="GLB",
     export_animations=True,
@@ -1307,7 +1932,6 @@ bpy.ops.export_scene.gltf(
     export_frame_range=False,
     export_force_sampling=True,
     export_anim_single_armature=True,
-    export_vertex_color="MATERIAL",
 )
 
 
@@ -1343,6 +1967,7 @@ def preview(path):
     camera.data.ortho_scale = 1.89
     scene.camera = camera
     for label, location, clip, frame in [
+        ("portrait", (0.19, -1.38, 1.62), "Idle", 0),
         ("crouch", (4.0, -1.65, 1.27), "Crouch", 33),
         ("back", (1.65, 4.2, 1.65), "Idle", 0),
         ("front", (-1.25, -4.2, 1.65), "Idle", 0),
@@ -1351,9 +1976,10 @@ def preview(path):
     ]:
         rig.animation_data.action = actions[clip]
         scene.frame_set(frame)
-        camera.data.ortho_scale = 2.34 if clip == "Crouch" else 1.89
+        camera.data.ortho_scale = 2.34 if clip == "Crouch" else 0.56 if label == "portrait" else 1.89
         camera.location = location
-        camera.rotation_euler = (V((0, 0, 0.88)) - camera.location).to_track_quat("-Z", "Y").to_euler()
+        target = (0, -0.129, 1.54) if label == "portrait" else (0, 0, 0.88)
+        camera.rotation_euler = (V(target) - camera.location).to_track_quat("-Z", "Y").to_euler()
         scene.render.filepath = path.replace(".png", "_" + label + ".png")
         bpy.ops.render.render(write_still=True)
 

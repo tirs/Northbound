@@ -4,7 +4,6 @@ type Vector = [number, number, number]
 type Detail = 0 | 1 | 2
 type Tree = [number, number, number, Detail]
 
-const frost: Vector = [0.58, 0.688, 0.75]
 const powder: Vector = [0.81, 0.872, 0.892]
 const granite: Vector = [0.135, 0.155, 0.168]
 const bark: Vector = [0.083, 0.054, 0.036]
@@ -19,14 +18,17 @@ function direction(x: number, y: number, z: number): Vector {
   return [x * inverse, y * inverse, z * inverse]
 }
 
-export function makeForest(): Float32Array {
+export function makeForest() {
+  const treeline: number[] = [],
+    branches: number[] = [],
+    grass: number[] = []
   // The deterministic seed keeps foliage aligned with terrain across reloads.
   let seed = 1932047
   const random = (min = 0, max = 1) => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
     return min + (max - min) * (seed / 4294967296)
   }
-  const vertices = new Float32Array(125000 * 27)
+  const vertices = new Float32Array(59000 * 27)
   let cursor = 0
 
   function vertex(p: Vector, normal: Vector, color: Vector, light: number) {
@@ -49,11 +51,11 @@ export function makeForest(): Float32Array {
 
   function stone(x: number, z: number, radius: number) {
     const y = height(x, z)
-    const rise = radius * random(0.52, 1.21)
+    const rise = radius * random(0.39, 0.95)
     const aspect = random(0.58, 1.15)
     const tilt = random(-0.24, 0.24)
     const angle = random(0, tau)
-    const sides = radius > 1.1 ? 9 : 6
+    const sides = radius > 1.1 ? 15 : 8
     const rings: Vector[][] = [[], [], [], []]
     const zenith: Vector = [x + radius * tilt, y + rise, z + radius * 0.175]
     const rock = scale(granite, random(0.48, 1.26))
@@ -65,141 +67,135 @@ export function makeForest(): Float32Array {
       const v = d * Math.sin(a) * aspect
       const shoulder = random(0.36, 0.673) + (tilt * u) / radius
       const width = random(0.55, 0.81)
-      rings[0].push([x + u, y - radius * 0.821, z + v])
+      rings[0].push([x + u, y - radius * 0.257, z + v])
       rings[1].push([x + u * 0.98, y + rise * shoulder, z + v * 0.94])
       rings[2].push([x + u * width, y + rise * (shoulder + 0.171), z + v * width])
       rings[3].push([x + u * 0.48, y + rise * (0.88 + (0.57 * tilt * u) / radius), z + v * 0.47])
     }
+    const corner = (j: number, r: number) => {
+      if (r === 4) {
+        vertex(zenith, [0, 1, 0], cap, 1)
+        return
+      }
+      const pt = rings[r][j]
+      const dx = (pt[0] - x) / radius,
+        dz = (pt[2] - z) / radius
+      const ny = [-0.07, 0.23, 0.67, 0.98][r]
+      const n = direction(dx, ny, dz / aspect)
+      const light = r === 0 ? 0.27 : r === 1 ? 0.68 : 1
+      vertex(pt, n, r < 2 ? rock : cap, light)
+    }
     for (let j = 0; j < sides; j++) {
       const next = (j + 1) % sides
-      const a = angle + ((j + 0.5) * tau) / sides
-      const nx = Math.cos(a)
-      const nz = Math.sin(a)
-      for (let r = 0; r < rings.length - 1; r++) {
-        const n = direction(nx, [0.114, 0.739, 1.425][r], nz)
-        const shade = scale(r === 0 ? rock : r === 1 ? frost : cap, random(0.858, 1.04))
-        const base = r === 0 ? 0.19 : r === 1 ? 0.74 : 0.9
-        const low = rings[r]
-        const high = rings[r + 1]
-        triangle(low[j], high[j], low[next], n, shade, base, 1, base)
-        triangle(low[next], high[j], high[next], n, shade, base, 1, 1)
+      for (let r = 0; r < 3; r++) {
+        corner(j, r)
+        corner(j, r + 1)
+        corner(next, r)
+        corner(next, r)
+        corner(j, r + 1)
+        corner(next, r + 1)
       }
-      triangle(rings[3][j], zenith, rings[3][next], direction(nx * 0.25, 1, nz * 0.25), cap)
+      corner(j, 3)
+      corner(j, 4)
+      corner(next, 3)
+    }
+  }
+
+  // Each patch has two triangles and wind weights encoded in its last attribute.
+  function patch(target: number[], points: Vector[], normal: Vector, tint: number, from = 0, to = 1) {
+    for (const k of [0, 1, 2, 2, 1, 3]) {
+      target.push(...points[k], ...normal, k & 1 ? to : from, k < 2 ? 0 : 1, tint)
     }
   }
 
   function spruce(x: number, z: number, size: number, detail: Detail) {
-    const ground = height(x, z)
-    const bend = random(-0.014, 0.035) * size
-    const spread = size * random(0.119, 0.184)
-    const start = random(0.078, 0.183)
-    const needle: Vector = [random(0.016, 0.041), random(0.046, 0.079), random(0.04, 0.067)]
-    const snowLoad = random(0.422, 0.786)
-    const stem = size * random(0.01, 0.018)
-    const sides = [3, 5, 9][detail]
-    const trunk = (a: number, t: number): Vector => [
-      x + bend * t + stem * Math.cos(a) * (1 - t),
-      ground + size * t,
-      z + stem * Math.sin(a) * (1 - t),
-    ]
-    for (let i = 0; i < sides; i++) {
-      const a = (tau * i) / sides
-      const b = (tau * (i + 1)) / sides
-      const n = direction(Math.cos((a + b) / 2), 0.036, Math.sin((a + b) / 2))
-      const grain = scale(bark, random(0.67, 1.01))
-      triangle(trunk(a, -0.16), trunk(a, 0.975), trunk(b, -0.16), n, grain, 0.28, 1, 0.28)
-      triangle(trunk(b, -0.16), trunk(a, 0.975), trunk(b, 0.975), n, grain, 0.28, 1, 1)
-    }
-
-    // Spiral whorls leave gaps between layers. The tips rise above the snow-loaded branches.
-    const whorls = [8, 10, 16][detail]
-    const count = [4, 5, 6][detail]
-    const rotation = random(0, tau)
-    for (let layer = 0; layer < whorls; layer++) {
-      const fraction = layer / whorls
-      const center = start + fraction * (1 - start)
-      const length = spread * (1 - fraction) ** 0.75 * random(0.783, 1.211)
-      const angle = rotation + layer * 2.39996
-      for (let j = 0; j < count; j++) {
-        const a = angle + ((j + random(-0.207, 0.207)) * tau) / count
-        const dx = Math.cos(a)
-        const dz = Math.sin(a)
-        const radius = length * random(0.76, 1.173)
-        const t = Math.min(center + random(-0.37, 0.521) / whorls, 0.986)
-        const origin = ground + size * t
-        const drop = radius * random(0.097, 0.386)
-        const rise = size * (detail === 0 ? 0.086 : detail === 1 ? 0.052 : 0.029)
-        const sweep = random(-0.154, 0.154) * radius
-        const width = [0.618, 0.411, 0.28][detail] * radius
-        const position = (u: number, v: number, h: number): Vector => [
-          x + bend * t + radius * dx * u - dz * (width * v + sweep * u),
-          origin + h,
-          z + radius * dz * u + dx * (width * v + sweep * u),
+    const ground = height(x, z) - 0.11
+    const bend = random(-0.024, 0.04) * size
+    const spread = random(0.136, 0.207) * size
+    const spin = random(0, tau)
+    const tint = random(0.72, 1.16)
+    if (detail < 2) {
+      const [lo, hi, anchor] = [
+        [0.001, 0.356, 0.176],
+        [0.357, 0.723, 0.52],
+        [0.724, 0.999, 0.857],
+      ][Math.floor(random(0, 3))]
+      const panels = detail === 1 ? 3 : 2
+      const radius = spread * (hi - lo) * 3.1
+      for (let i = 0; i < panels; i++) {
+        const a = spin + (Math.PI * i) / panels
+        const dx = Math.cos(a) * radius,
+          dz = Math.sin(a) * radius
+        const panel = (u: number, v: number): Vector => [
+          x + u * dx + v * bend,
+          ground + size * v,
+          z + u * dz,
         ]
-        const crotch = position(0, 0, rise * 0.833)
-        const point = position(random(0.914, 1.113), 0, -drop * 0.83 + rise * 0.251)
-        const middle = position(0.54, 0, -drop * 0.372 + rise * 0.166)
-        const shade = scale(needle, random(0.71, 1.151) * (0.82 + t * 0.35))
-        const snow = scale(frost, random(0.817, 1.137) * (0.72 + t * 0.33))
-        const coated = random() < snowLoad + t * 0.192
-        for (const sign of [-1, 1]) {
-          const edge = position(random(0.526, 0.91), sign, -drop - rise * 0.361)
-          const n = direction(dx - dz * sign * 0.82, 0.82, dz + dx * sign * 0.82)
-          if (detail === 0) {
-            triangle(
-              crotch,
-              point,
-              edge,
-              n,
-              coated && sign * Math.sin(a) > 0 ? scale(snow, 0.565) : shade,
-              0.39,
-              0.911,
-              0.417,
-            )
-            continue
-          }
-          const fall = position(0.185, sign * 0.421, -drop * 0.559 - rise * 0.41)
-          const fringe = position(0.495, sign * 0.401, -drop * 0.913)
-          triangle(crotch, middle, fall, n, shade, 0.31, 0.83, 0.48)
-          triangle(middle, point, fringe, n, shade, 0.85, 1.042, 0.65)
-          triangle(middle, edge, fall, n, shade, 0.76, 0.77, 0.33)
-          if (coated) {
-            const rim = position(0.524, sign * random(0.572, 1.088), -drop * 0.724 - rise * 0.162)
-            triangle(crotch, middle, rim, n, snow, 0.51, 0.948, 0.815)
-            triangle(rim, middle, point, n, snow, 0.76, 0.93, 0.879)
-          }
-          if (detail === 1) {
-            const toe = position(0.889, sign * 0.774, -drop * 1.168 - rise * random(0.19, 0.84))
-            triangle(middle, fringe, toe, n, coated ? snow : shade, 0.76, 0.73, 0.47)
-          } else {
-            for (let k = 0; k < 5; k++) {
-              const s = 0.11 + k * 0.151
-              const root = position(s, sign * 0.114, -drop * s * 0.61)
-              const offset = sign * random(1.025, 1.53) * (1.096 - k * 0.134)
-              const tip = position(
-                s + random(0.194, 0.381),
-                offset,
-                -drop * (s + 0.656) - rise * random(0.31, 1.19),
-              )
-              const fork = position(s + 0.222, sign * 0.304, -drop * (s + 0.25))
-              triangle(root, fork, tip, n, coated && k % 2 ? snow : shade, 0.518, 0.87, 0.88)
-              if (coated && k !== 0) {
-                const mantle = position(s + 0.051, offset * 0.399, -drop * s * 0.77)
-                triangle(root, mantle, tip, n, snow, 0.95, 0.881, 0.477)
-              }
-              const spur = position(
-                s + random(0.103, 0.314),
-                offset * random(0.557, 1.058),
-                -drop * (s + 0.73) - rise * random(0.854, 1.751),
-              )
-              triangle(root, spur, fork, n, shade, 0.692, 0.855, 0.701)
-            }
-          }
+        const l = ((lo - anchor) / (hi - lo)) * 2,
+          r = ((hi - anchor) / (hi - lo)) * 2
+        patch(treeline, [panel(l, 1), panel(r, 1), panel(l, 0), panel(r, 0)], [0, 1, 0], tint, lo, hi)
+      }
+      return
+    }
+    const stem = size * random(0.011, 0.019)
+    const trunk = (a: number, t: number): Vector => [
+      x + bend * t + Math.cos(a) * stem * (1 - t),
+      ground + size * t,
+      z + Math.sin(a) * stem * (1 - t),
+    ]
+    for (let i = 0; i < 9; i++) {
+      const a = (i * tau) / 9,
+        b = ((i + 1) * tau) / 9
+      const n = direction(Math.cos((a + b) / 2), 0.05, Math.sin((a + b) / 2))
+      const color = scale(bark, random(0.64, 1.05))
+      triangle(trunk(a, -0.09), trunk(b, -0.09), trunk(a, 0.996), n, color, 0.33, 0.33, 1)
+      triangle(trunk(b, -0.09), trunk(b, 0.996), trunk(a, 0.996), n, color, 0.33, 1, 1)
+    }
+    const base = random(0.059, 0.19)
+    const count = Math.ceil(85 + size * 9)
+    for (let j = 0; j < count; j++) {
+      const f = j / count,
+        t = base + f * (1 - base)
+      const a = spin + j * 2.4 + random(-0.47, 0.47)
+      const dx = Math.cos(a),
+        dz = Math.sin(a)
+      const radius = spread * (0.04 + Math.pow(1 - f, 0.72)) * random(0.54, 1.24)
+      const length = radius * random(0.46, 0.78)
+      const fall = radius * (random(-0.16, 0.18) - 0.32 * f)
+      const sweep = random(-0.36, 0.36) * radius
+      // Two crossed, pitched planes around the branch axis preserve volume when seen from below.
+      for (const tilt of [random(-0.55, 0.55), random(0.97, 1.93)]) {
+        const p = (u: number, v: number): Vector => {
+          const width = (v - 0.25) * length * Math.sin(tilt) + u * sweep
+          return [
+            x + t * bend + dx * u * radius - dz * width,
+            ground + t * size - u * fall - (v - 0.25) * length * Math.cos(tilt),
+            z + dz * u * radius + dx * width,
+          ]
         }
+        patch(
+          branches,
+          [p(0, 0), p(1, 0), p(0, 1), p(1, 1)],
+          [dx, 0.5, dz],
+          tint * random(0.61, 0.97) * (0.75 + t * 0.36),
+        )
       }
     }
   }
 
+  function thicket(x: number, z: number, h: number) {
+    const y = height(x, z) - 0.046 - h * 0.09
+    const rotation = random(0, tau)
+    for (let j = 0; j < 3; j++) {
+      const angle = rotation + j * 1.047
+      const w = random(0.49, 0.84) * h
+      const dx = Math.cos(angle) * w,
+        dz = Math.sin(angle) * w
+      const lean = random(-0.24, 0.12) * h
+      const point = (s: number, k: number): Vector => [x + dx * s + lean * k, y + h * k, z + dz * s]
+      patch(grass, [point(-1, 1), point(1, 1), point(-1, 0), point(1, 0)], [0, 1, 0], random(0.55, 0.99))
+    }
+  }
   // This crescent frames the shelter and leaves the three firewood approaches open.
   const trees: Tree[] = [
     [-24.8, -68.2, 11.4, 2],
@@ -236,9 +232,9 @@ export function makeForest(): Float32Array {
     trees.push([x, random(-99.1, -94.05), random(5.7, 15.02), 1])
   }
 
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 235; i++) {
     const flank = i % 4
-    const gap = random(3.623, 16.3)
+    const gap = random(3.623, 29.3)
     const east = flank < 2 ? (flank ? 1 : -1) * (33 + gap) : random(-44, 44)
     const north = flank < 2 ? random(-100, 24) : flank === 2 ? 16 + gap : -93 - gap
     const size = random(5.4, 13.09)
@@ -250,6 +246,45 @@ export function makeForest(): Float32Array {
         0,
       ])
     }
+  }
+
+  for (let i = 0; i < 17; i++) {
+    const x = random(-27, 26)
+    trees.push([x, random(14.2, 17.7), random(4, 12), 2])
+  }
+  // Irregular clusters along the snow line leave the open water and the rescue route clear.
+  for (const [x, z, h] of [
+    [-18, -62, 8],
+    [-17, -60.5, 3.3],
+    [-22, -58, 5],
+    [13, -62, 11],
+    [11, -61, 5],
+    [9, -77, 6],
+    [-5, -72, 7],
+    [-3, -70, 4],
+    [-20.4, -79, 5],
+    [-21, -76, 8],
+    [-10, -90, 9],
+    [-18, -91, 8],
+    [-9, -93, 8.8],
+    [2, -65, 4.7],
+  ]) {
+    trees.push([x, z, h, 2])
+    for (let i = 0; i < 4; i++)
+      trees.push([x + random(-2, 2), z + random(-1.5, 1.5), random(1.3, 4.3), 1])
+  }
+  for (let i = 0; i < 117; i++) {
+    const x = random(-30, 30)
+    const z = random(-95, -58)
+    if (Math.abs(x + 14) < 4 && z < -80) continue
+    for (let j = 0; j < 5; j++) thicket(x + random(-1, 1), z + random(-0.8, 0.8), random(0.12, 0.55))
+    if (i % 4 === 0) thicket(x, z, random(0.58, 1.21))
+  }
+  for (let i = 0; i < 70; i++) {
+    const side = i % 2 ? 1 : -1
+    const x = random(26.1, 32.1) * side - 2
+    const z = random(-62, 15)
+    for (let j = 0; j < 6; j++) thicket(x + random(-1, 1), z + random(-1, 1), random(0.19, 0.67))
   }
   for (const [x, z, size, detail] of trees) {
     spruce(x, z, size, detail)
@@ -263,12 +298,17 @@ export function makeForest(): Float32Array {
   for (let i = 0; i < 26; i++) {
     const x = random(-28.4, -1.4)
     const z = random(-99.1, -93.6)
-    stone(x, z, random(0.487, 3.5))
+    stone(x, z, random(0.387, 1.63))
   }
   for (let i = 0; i < 52; i++) {
     stone(random(-28, 28), random(-92, -60), random(0.044, 0.165))
   }
 
   if (cursor > vertices.length) throw new Error('Forest triangle budget exceeded')
-  return vertices.subarray(0, cursor)
+  return {
+    grass: new Float32Array(grass),
+    solid: vertices.subarray(0, cursor),
+    branches: new Float32Array(branches),
+    treeline: new Float32Array(treeline),
+  }
 }

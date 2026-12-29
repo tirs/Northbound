@@ -27,6 +27,22 @@ try {
     await page.goto('http://127.0.0.1:4173/')
     await page.evaluate(() => document.fonts.ready)
     await page.screenshot({ path: output + '/' + name + '-title.png' })
+    await click('#viewScenes')
+    await page.locator('#viewer').waitFor({ state: 'visible' })
+    const subjects = page.locator('#subjects button')
+    assert.equal(await subjects.count(), 5)
+    for (const subject of ['Mara', 'Kite', 'Aircraft', 'Forest', 'Lake']) {
+      await page.getByRole('button', { name: subject, exact: true }).click()
+      await page.waitForFunction(
+        (name) => document.querySelector('#subjects [aria-pressed=true]')?.textContent === name,
+        subject,
+      )
+    }
+    const download = page.waitForEvent('download')
+    await click('#saveFrame')
+    assert.equal((await download).suggestedFilename(), 'Northbound-Lake.png')
+    await click('#exitViewer')
+    assert.ok(await page.locator('#resumeGame').isHidden())
     await click('#newGame')
     await page.locator('#skip').waitFor({ state: 'visible' })
     await click('#skip')
