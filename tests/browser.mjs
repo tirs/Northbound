@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { chromium } from 'playwright'
 import { preview } from 'vite'
-import { dialogue } from '../src/game/dialogue.ts'
+import { monitorDialogue } from './voice-probe.mjs'
 
 const output = 'test-results'
 await mkdir(output, { recursive: true })
@@ -14,40 +14,7 @@ try {
     const dimensions = mobile ? { width: 844, height: 390 } : { width: 960, height: 540 }
     const scope = await browser.newContext({ viewport: dimensions, isMobile: mobile, hasTouch: mobile })
     const page = await scope.newPage()
-    // Capture real, non-silent samples from the decoded narration, with no device speech API.
-    await page.addInitScript(() => {
-      Object.defineProperty(window, 'speechSynthesis', { value: undefined })
-      window.narration = []
-      const start = AudioBufferSourceNode.prototype.start
-      AudioBufferSourceNode.prototype.start = function (...args) {
-        if (this.buffer?.duration > 70 && args.length === 3) {
-          const analyser = this.context.createAnalyser()
-          analyser.fftSize = 32768
-          this.connect(analyser)
-          const line = { offset: args[1], peak: 0 }
-          window.narration.push(line)
-          const data = new Float32Array(analyser.fftSize)
-          const monitor = setInterval(() => {
-            analyser.getFloatTimeDomainData(data)
-            for (const value of data) line.peak = Math.max(line.peak, Math.abs(value))
-          }, 20)
-          this.addEventListener('ended', () => clearInterval(monitor), { once: true })
-        }
-        return start.apply(this, args)
-      }
-    })
-    const audible = (key) =>
-      page
-        .waitForFunction(
-          (offset) => window.narration.some((entry) => entry.offset === offset && entry.peak > 0.01),
-          dialogue[key].start,
-        )
-        .catch(async (error) => {
-          const readings = await page.evaluate(() => window.narration)
-          throw new Error('No audio detected for ' + key + ' ' + JSON.stringify(readings), {
-            cause: error,
-          })
-        })
+    const audible = await monitorDialogue(page)
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('console', (e) => {

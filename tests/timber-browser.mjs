@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { preview } from 'vite'
 import { timberlineStart, valid } from '../src/game/expedition.ts'
-import { dialogue } from '../src/game/dialogue.ts'
+import { monitorDialogue } from './voice-probe.mjs'
 
 const server = await preview({ preview: { port: 4174, host: '127.0.0.1', strictPort: true } })
 let browser
@@ -19,18 +19,10 @@ try {
   await page.addInitScript(
     ({ key, state }) => {
       if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(state))
-      Object.defineProperty(window, 'speechSynthesis', { value: undefined })
-      const start = AudioBufferSourceNode.prototype.start
-      window.lines = []
-      AudioBufferSourceNode.prototype.start = function (...args) {
-        if (this.buffer?.duration > 70 && args.length === 3) window.lines.push(args[1])
-        return start.apply(this, args)
-      }
     },
     { key: saveKey, state: timberlineStart() },
   )
-  const cue = (key) =>
-    page.waitForFunction((offset) => window.lines.includes(offset), dialogue[key].start)
+  const cue = await monitorDialogue(page)
   const objective = async (name) => {
     await page.getByText(name, { exact: true }).waitFor()
     assert.equal(await page.locator('#region').textContent(), 'Timberline')

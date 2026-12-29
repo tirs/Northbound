@@ -76,7 +76,7 @@ npm run preview
 
 The production website is in dist. Host the contents on a static HTTPS origin, retaining relative paths. The generated service worker caches both chapters for subsequent visits. The single-file export is Northbound.html in the project root. Only the hosted build registers a service worker.
 
-The optional Playwright smoke test exercises the title, all five viewer scenes, PNG download, introduction, interactions, pack, command wheel and checkpoint reload with two viewport sizes. It disables device speech and checks for audio samples from the opening, paw, kit and checkpoint cues. A second test loads a Timberline checkpoint, checks the bridge after a reload and takes the wolf detour to the ridge. The two scripts require Chromium with WebGL 2 support and localhost ports 4173 and 4174 respectively. The first saves screenshots under test-results.
+The first Playwright test exercises the title, all five viewer scenes, PNG download, introduction, interactions, pack, command wheel and checkpoint reload with two viewport sizes. The second loads a Timberline checkpoint, checks the bridge after a reload and takes the wolf detour to the ridge. Both disable device speech and check the recorded dialogue on the audio thread, so a slow graphics frame cannot conceal a short line. The two scripts require Chromium with WebGL 2 support and localhost ports 4173 and 4174 respectively. The first saves screenshots under test-results.
 
 ```sh
 npx playwright install chromium
