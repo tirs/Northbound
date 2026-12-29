@@ -1,0 +1,10 @@
+node_modules
+dist
+*.blend[0-9]*
+*.log
+.DS_Store
+test-results
+Northbound.html
+
+# Regenerate editable scenes locally using assets/blender.
+*.blend

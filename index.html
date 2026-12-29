@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no"
+    />
+    <meta name="theme-color" content="#06121d" />
+    <meta
+      name="description"
+      content="Survive the first night on Glacial Lake with Mara and her avalanche dog, Kite."
+    />
+    <title>Northbound | Glacial Lake</title>
+    <link rel="icon" href="./mark.svg" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+  </head>
+  <body>
+    <svg
+      width="0"
+      height="0"
+      style="position: absolute"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <defs>
+        <symbol id="peaks" viewBox="0 0 90 43">
+          <path
+            d="m2 37 24-22 6 4 14-16 13 18 8-4 21 20M15 32l11-10 7 5L46 9l-4 13 10-4 10 12 5-6 8 8M1 41h88"
+          />
+        </symbol>
+        <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h18m-7-7 7 7-7 7" /></symbol>
+        <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="m6 4 13 8-13 8z" /></symbol>
+        <symbol id="back" viewBox="0 0 24 24"><path d="M20 12H4m7 7-7-7 7-7" /></symbol>
+        <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3" /></symbol>
+        <symbol id="on" viewBox="0 0 24 24">
+          <path d="M2 9h4l5-5v16l-5-5H2zM15 8q4 4 0 8M18 5q7 7 0 14" />
+        </symbol>
+        <symbol id="off" viewBox="0 0 24 24"><path d="M2 9h4l5-5v16l-5-5H2zM16 9l6 6m0-6-6 6" /></symbol>
+        <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" /></symbol>
+        <symbol id="paw" viewBox="0 0 24 24">
+          <ellipse cx="8.3" cy="5.8" rx="1.9" ry="2.8" />
+          <ellipse cx="15.7" cy="5.8" rx="1.9" ry="2.8" />
+          <ellipse cx="3.7" cy="11" rx="1.6" ry="2.4" />
+          <ellipse cx="20.3" cy="11" rx="1.6" ry="2.4" />
+          <path d="M7 15q5-10 10 0 5 8-3 5-2-1-4 0-8 3-3-5Z" />
+        </symbol>
+        <symbol id="pack" viewBox="0 0 24 24">
+          <rect x="4" y="5" width="16" height="16" rx="4" />
+          <path d="M9 5q0-6 6 0M7 20v-7h10v7M9 9h6M2 12v5m20-5v5" />
+        </symbol>
+        <symbol id="fire" viewBox="0 0 24 24">
+          <path d="M12 2C14 9 4 9 5 16c2 9 14 6 14-1 0-2-1-5-3-7q0 5-3 5 2-7-1-11Z" />
+        </symbol>
+        <symbol id="bolt" viewBox="0 0 24 24"><path d="M14 2 5 14h6l-1 8 9-12h-6z" /></symbol>
+      </defs>
+    </svg>
+    <canvas id="scene" aria-label="Glacial Lake 3D world" tabindex="-1"></canvas>
+    <main id="title">
+      <div id="keyart"></div>
+      <canvas id="spindrift"></canvas>
+      <section id="mast">
+        <div class="kicker">
+          <svg class="ridge"><use href="#peaks" /></svg><span>ALASKA RANGE</span>
+        </div>
+        <h1>NORTHBOUND</h1>
+        <p class="chapter">Chapter 01 <i></i> Glacial Lake</p>
+        <nav>
+          <button id="resumeGame" class="primary" hidden>
+            Continue <svg><use href="#arrow" /></svg>
+          </button>
+          <button id="newGame" class="primary">
+            New game <svg><use href="#arrow" /></svg>
+          </button>
+          <button id="how">Controls</button>
+          <button id="options">Settings</button>
+        </nav>
+      </section>
+      <div id="edition">Opening build <i></i> v0.1.0</div>
+    </main>
+    <div id="utilities">
+      <button id="sound" class="icon" aria-label="Mute sound">
+        <svg><use href="#on" /></svg>
+      </button>
+      <button id="fullscreen" class="icon" aria-label="Toggle fullscreen">
+        <svg><use href="#expand" /></svg>
+      </button>
+    </div>
+    <div id="loading" hidden>
+      <svg class="ridge"><use href="#peaks" /></svg><span id="loadText">Loading Glacial Lake</span
+      ><progress max="10" id="progress" value="0"></progress>
+    </div>
+    <div id="intro" hidden>
+      <div id="letterbox"></div>
+      <p id="caption"></p>
+      <button id="skip">Skip <kbd>Space</kbd></button>
+    </div>
+    <div id="hud" hidden>
+      <section id="task">
+        <div class="eyebrow"><i></i> Glacial Lake</div>
+        <strong id="objective"></strong>
+        <p id="hint"></p>
+      </section>
+      <div id="north">
+        <span id="heading"></span>
+        <div id="ticks"></div>
+      </div>
+      <button id="pauseGame" class="icon" aria-label="Pause game">
+        <svg><use href="#pause" /></svg>
+      </button>
+      <div id="marker"><i></i><span id="meters"></span></div>
+      <div id="vitals">
+        <div>
+          <svg><use href="#fire" /></svg
+          ><meter id="warmth" aria-label="Warmth" max="100" value="100"></meter><small id="temp"></small>
+        </div>
+        <div>
+          <svg><use href="#bolt" /></svg
+          ><meter id="energy" aria-label="Stamina" max="100" value="100"></meter>
+        </div>
+        <div>
+          <svg><use href="#paw" /></svg
+          ><meter id="trust" aria-label="Kite's trust" max="100" value="42"></meter
+          ><small id="order"></small>
+        </div>
+      </div>
+      <div id="interactions">
+        <button id="dog" aria-label="Kite commands">
+          <svg><use href="#paw" /></svg><span>Kite</span> <kbd>Q</kbd>
+        </button>
+        <button id="inventory" aria-label="Open pack">
+          <svg><use href="#pack" /></svg><span>Pack</span> <kbd>I</kbd>
+        </button>
+      </div>
+      <div id="stick"><div></div></div>
+      <button id="act"><kbd>E</kbd><span id="action"></span></button>
+      <p id="speech" role="status"></p>
+      <div id="frost"></div>
+    </div>
+    <div id="curtain" hidden></div>
+    <div id="modal" hidden>
+      <section id="dialog" role="dialog" aria-modal="true" aria-labelledby="panelTitle">
+        <p class="eyebrow"><i></i> Northbound</p>
+        <h2 id="panelTitle"></h2>
+        <div id="body"></div>
+        <div id="buttons"></div>
+      </section>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

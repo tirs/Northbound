@@ -1,0 +1,30 @@
+import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+const files = readdirSync('dist', { recursive: true, withFileTypes: true })
+  .filter((f) => f.isFile() && f.name !== 'sw.js')
+  .map((f) => f.parentPath.replace(/^dist/, '.') + '/' + f.name)
+  .sort()
+const hash = createHash('sha256')
+for (const f of files) hash.update(f).update(readFileSync('dist/' + f))
+const version = 'northbound-glacier-' + hash.digest('hex').slice(0, 14)
+const worker = `
+const version=${JSON.stringify(version)}
+const files=${JSON.stringify(files)}
+self.addEventListener('install',event=>{
+ event.waitUntil(caches.open(version).then(cache=>cache.addAll(files)))
+})
+self.addEventListener('activate',event=>{
+ event.waitUntil(caches.keys().then(names=>Promise.all(names
+   .filter(name=>name.startsWith('northbound-glacier-')&&name!==version)
+   .map(name=>caches.delete(name)))).then(()=>self.clients.claim()))
+})
+self.addEventListener('fetch',event=>{
+ const url=new URL(event.request.url)
+ if(event.request.method!=='GET'||url.origin!==self.location.origin)return
+ event.respondWith(caches.open(version).then(async cache=>{
+  const asset=event.request.mode==='navigate'?'./index.html':event.request
+  return await cache.match(asset)||fetch(event.request)
+ }))
+})
+`
+writeFileSync('dist/sw.js', worker)

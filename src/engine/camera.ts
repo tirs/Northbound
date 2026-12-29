@@ -1,0 +1,94 @@
+import { mat4 } from 'gl-matrix'
+import {
+  bearing,
+  clamp,
+  forward,
+  height,
+  mix,
+  type Expedition,
+  type Point,
+  wreck,
+} from '../game/expedition'
+type V = [number, number, number]
+const blend = (a: V, b: V, p: number) => a.map((v, i) => mix(v, b[i], p)) as V
+const at = (p: Point, h: number): V => [p.x, height(p.x, p.z) + h, p.z]
+export function camera(game: Expedition, aspect: number, quiet = false) {
+  const { state: s, elapsed: t, mode } = game
+  let eye: V,
+    aim: V,
+    fov = 0.87
+  let fade = 0,
+    caption = ''
+  if (mode === 'intro') {
+    const u = t < 6 ? t / 6 : t < 11 ? (t - 6) / 5 : (t - 11) / 6
+    fade = clamp(1 - Math.min(t, Math.abs(t - 6), Math.abs(t - 11)) * 2.5)
+    if (t < 6) {
+      eye = blend([13, 3.1, 3.9], [7, 2.4, -2], u)
+      aim = [-2, 2.2, -13]
+      fov = 0.72
+      caption = 'Alaska Range     /     16:42'
+    } else if (t < 11) {
+      eye = blend([-0.68, 0.42, -3.1], [0.1, 0.75, -2.93], u)
+      aim = [1.45, 0.58, -1.25]
+      fov = 0.57
+      caption = 'Mara: Kite? Come here, boy.'
+    } else {
+      eye = blend([-3.4, 1.28, 1.45], [0.48, 1.88, 3.65], u)
+      aim = blend([0.2, 1.22, -1.8], [0.48, 1.4, -1.2], u)
+      fov = mix(0.73, 0.87, u)
+      caption = u < 0.68 ? 'Mara: We need shelter before dark.' : ''
+    }
+  } else if (mode === 'ending') {
+    eye = [-14 + Math.sin(t * 0.06 + 1.2) * 5.6, 1.8 + t * 0.035, -84 + Math.cos(t * 0.06 + 1.2) * 5.6]
+    aim = [-14, 1.08, -85]
+    fov = 0.72
+  } else {
+    const swing = quiet ? 0 : Math.sin(game.walkCycle * 12.566) * 0.024 * clamp(game.speed * 0.65)
+    const center = forward(s.mara, s.yaw, 0, 0.68)
+    const base = height(s.mara.x, s.mara.z) + 1.3 + swing
+    let distanceBack = 3.75
+    const behind = (n: number) => forward(center, s.yaw, -n * Math.cos(game.pitch))
+    for (let n = 0.55; n < distanceBack; n += 0.21) {
+      const test = behind(n)
+      const local = wreck
+      const a = (test.x - local.x) * Math.cos(wreck.yaw) + (test.z - local.z) * Math.sin(wreck.yaw)
+      const b = -(test.x - local.x) * Math.sin(wreck.yaw) + (test.z - local.z) * Math.cos(wreck.yaw)
+      if (
+        ((Math.abs(a) < 1.19 && Math.abs(b) < 4.8) || (Math.abs(a) < 7.1 && Math.abs(b) < 1.43)) &&
+        base + n * Math.sin(game.pitch) < 2.65
+      ) {
+        distanceBack = n
+        break
+      }
+    }
+    const behindPoint = behind(distanceBack)
+    eye = [
+      behindPoint.x,
+      Math.max(height(behindPoint.x, behindPoint.z) + 0.35, base + distanceBack * Math.sin(game.pitch)),
+      behindPoint.z,
+    ]
+    const a = forward(center, s.yaw, 1.2)
+    aim = [a.x, base - 1.2 * Math.sin(game.pitch), a.z]
+    fov += game.speed * 0.011
+    const shot = game.interaction
+    if (shot && !quiet) {
+      const linear = clamp(Math.min(shot.elapsed, 2.2 - shot.elapsed) / 0.59)
+      const ease = linear * linear * (3 - 2 * linear)
+      const sideView = shot.stage === 0 || shot.stage === 5
+      const dir = bearing(s.mara, shot.pos)
+      const focus = forward(s.mara, dir, sideView ? 0.55 : 0.45)
+      const side = shot.stage === 0 ? 1 : -1
+      const dolly = forward(s.mara, dir, sideView ? -0.26 : -1.76, side * (sideView ? 2.41 : 1.46))
+      const newEye = at(dolly, sideView ? 0.77 : 1.16)
+      const target = at(focus, 0.68)
+      eye = blend(eye, newEye, ease)
+      aim = blend(aim, target, ease)
+      fov = mix(fov, 0.785, ease)
+    }
+  }
+  if (aspect < 1.25) fov = Math.min(1.39, fov + 0.3 * (1.25 - aspect))
+  const vp = mat4.perspective(mat4.create(), fov, aspect, 0.045, 380)
+  const view = mat4.lookAt(mat4.create(), eye, aim, [0, 1, 0])
+  mat4.multiply(vp, vp, view)
+  return { eye, viewProjection: vp, fade, caption, fov }
+}

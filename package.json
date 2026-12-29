@@ -1,0 +1,27 @@
+{
+  "name": "northbound",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "check": "tsc --noEmit",
+    "build": "npm run check && vite build && node scripts/cache.mjs",
+    "preview": "vite preview",
+    "test": "node --experimental-strip-types --test --experimental-test-isolation=none tests/*.test.mjs",
+    "verify": "node tests/browser.mjs",
+    "standalone": "npm run build && node scripts/standalone.mjs"
+  },
+  "dependencies": {
+    "gl-matrix": "3.4.4"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1",
+    "typescript": "5.9.3",
+    "vite": "7.3.1"
+  },
+  "overrides": {
+    "esbuild": "0.27.3",
+    "rollup": "4.62.0"
+  }
+}
