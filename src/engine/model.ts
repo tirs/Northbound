@@ -65,6 +65,7 @@ const surfaces: Record<string, number> = {
   'Nose and eyelids': 13,
   'Tongue and gums': 14,
   'Eye folds': 15,
+  'Search canvas': 16,
 }
 const boneLimit = 52
 const blendTime = 0.14
@@ -236,8 +237,14 @@ export class Model {
   private active?: Clip
   private transitionStart = -Infinity
 
-  constructor(gl: WebGL2RenderingContext, data: ArrayBuffer) {
+  constructor(gl: WebGL2RenderingContext, data: ArrayBuffer | Model) {
     this.gl = gl
+    if (data instanceof Model) {
+      if (gl !== data.gl) throw new Error('Cannot share a rig between graphics contexts')
+      this.clipNames = data.clipNames
+      this.shareRig(data)
+      return
+    }
     const asset = new Asset(data)
     const { doc } = asset
     const nodes = doc.nodes.map((info) => new SceneNode(info))
@@ -311,6 +318,38 @@ export class Model {
       gl.bindVertexArray(null)
       gl.bindBuffer(gl.ARRAY_BUFFER, null)
     }
+  }
+
+  // A second actor needs its own joint transforms. Meshes and sampled clips stay
+  // on the owning model, which outlives the secondary pose in the same renderer.
+  private shareRig(source: Model) {
+    const nodes = new Map<SceneNode, SceneNode>()
+    for (const original of source.nodes) {
+      const node = new SceneNode(original.info)
+      if (original.parent) node.parent = nodes.get(original.parent)
+      nodes.set(original, node)
+      this.nodes.push(node)
+      if (node.info.name) this.joints.set(node.info.name, node)
+    }
+    const skins = new Map<Skin, Skin>()
+    for (const original of source.skins) {
+      const palette = new Float32Array(original.palette.length)
+      const joints = original.joints.map(({ node, inverse }, i) => ({
+        node: nodes.get(node)!,
+        inverse,
+        matrix: palette.subarray(16 * i, 16 * i + 16),
+      }))
+      const skin = { palette, joints }
+      skins.set(original, skin)
+      this.skins.push(skin)
+    }
+    for (const [name, clip] of source.clips) {
+      const channels = clip.channels.map((track) => ({ ...track, node: nodes.get(track.node)! }))
+      this.clips.set(name, { duration: clip.duration, channels })
+    }
+    for (const { node, skin, parts } of source.instances)
+      this.instances.push({ node: nodes.get(node)!, skin: skin && skins.get(skin), parts })
+    this.updateWorld()
   }
 
   private bind(asset: Asset, index: number, target: number): void {
@@ -471,7 +510,7 @@ export class Model {
     this.updateWorld()
   }
 
-  draw(program: WebGLProgram, root: mat4): void {
+  draw(program: WebGLProgram, root: mat4, wild = false): void {
     const gl = this.gl
     let u = this.uniforms.get(program)
     if (!u) {
@@ -490,6 +529,11 @@ export class Model {
       }
       gl.uniformMatrix4fv(u.model, false, this.matrix)
       for (const part of instance.parts) {
+        if (
+          wild &&
+          (part.material === surfaces['Search canvas'] || part.material === surfaces['Glazed details'])
+        )
+          continue
         gl.bindVertexArray(part.vao)
         if (!part.normals) gl.vertexAttrib4f(1, 0, 1, 0, 0)
         if (!part.vertexColor) gl.vertexAttrib4f(2, 1, 1, 1, 1)

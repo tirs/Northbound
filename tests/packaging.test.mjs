@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 
-test('Both offline builds include voice tracks and refresh changed audio', async (t) => {
+test('Both builds require, embed and refresh narration and field effects independently', async (t) => {
   const cwd = mkdtempSync(join(tmpdir(), 'northbound-pack-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   const write = (file, data = '') => {
@@ -21,7 +21,9 @@ test('Both offline builds include voice tracks and refresh changed audio', async
   }
 
   const voice = 'audio/mara.mp3'
+  const field = 'audio/wild.mp3'
   const bytes = Buffer.from([0x49, 0x44, 0x33, 0x00, 0xff])
+  const fieldBytes = Buffer.from([0x49, 0x44, 0x33, 0x01, 0xee])
   write('audio/unrelated.mp3', bytes)
   for (const asset of [
     'models/kite.glb',
@@ -38,14 +40,21 @@ test('Both offline builds include voice tracks and refresh changed audio', async
     '<link rel="stylesheet" href="./app.css"><script type="module" src="./app.js"></script></body>',
   )
 
+  write(field, fieldBytes)
   for (const script of ['cache', 'standalone']) {
     assert.throws(() => run(script), /Missing Mara narration/)
   }
   write(voice, bytes)
+  rmSync(join(cwd, 'dist', field))
+  for (const script of ['cache', 'standalone']) {
+    assert.throws(() => run(script), /Missing field effects/)
+  }
+  write(field, fieldBytes)
   run('standalone')
   const html = readFileSync(join(cwd, 'Northbound.html'), 'utf8')
   const assets = JSON.parse(html.match(/window\.NB_PACK=(.+?)<\/script>/)[1])
   assert.equal(assets[voice], 'data:audio/mpeg;base64,' + bytes.toString('base64'))
+  assert.equal(assets[field], 'data:audio/mpeg;base64,' + fieldBytes.toString('base64'))
 
   const caches = new Map([['another-game', new Map()]])
   const install = async () => {
@@ -76,12 +85,18 @@ test('Both offline builds include voice tracks and refresh changed audio', async
     assert.ok(caches.has('another-game'))
     assert.equal(caches.size, 2)
     const [version] = [...caches.keys()].filter((key) => key.startsWith('northbound-glacier-'))
-    const request = caches.get(version).find((entry) => entry.url === base + voice)
-    assert.equal(request?.cache, 'no-cache')
+    for (const track of [voice, field]) {
+      const request = caches.get(version).find((entry) => entry.url === base + track)
+      assert.equal(request?.cache, 'no-cache')
+    }
     return version
   }
   const first = await install()
   write(voice, Buffer.concat([bytes, bytes]))
-  assert.notEqual(await install(), first)
+  const second = await install()
+  assert.notEqual(second, first)
   assert.equal(caches.has(first), false)
+  write(field, Buffer.concat([fieldBytes, fieldBytes]))
+  assert.notEqual(await install(), second)
+  assert.equal(caches.has(second), false)
 })

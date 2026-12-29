@@ -324,3 +324,179 @@ test('A late decode cannot replace a newer clip or revive audio after disposal',
   assert.equal(fresh.context.sources.length, count)
   assert.equal(fresh.scene.gain.value, 1)
 })
+
+async function fieldTrack(sound, context, duration = 19) {
+  const loading = sound.loadField(async () => new ArrayBuffer(16))
+  await Promise.resolve()
+  const field = { duration }
+  context.decodes.at(-1).resolve(field)
+  await loading
+  return field
+}
+
+test('The river loops only the water region, fades with distance and ducks under dialogue', async (t) => {
+  const { sound, context, scene, master } = setup(t)
+  const field = await fieldTrack(sound, context)
+  const source = context.sources.at(-1)
+  assert.equal(source.buffer, field)
+  assert.equal(source.loop, true)
+  assert.deepEqual(source.started, [0, 8])
+  assert.equal(source.loopStart, 8)
+  assert.equal(source.loopEnd, 18.75)
+  assert.ok(source.loopEnd <= field.duration)
+  const level = source.outputs[0]
+  assert.equal(level.outputs[0], scene)
+  assert.equal(level.gain.value, 0)
+  for (const [nearby, expected] of [
+    [0.5, 0.21],
+    [2, 0.42],
+    [-1, 0],
+    [1, 0.42],
+  ]) {
+    context.currentTime++
+    sound.update(context.currentTime, 0, 0, false, nearby)
+    assert.equal(level.gain.value, expected)
+    assert.ok(level.gain.events.at(-1).timeConstant > 0)
+  }
+  await load(sound, context)
+  assert.equal(sound.speak(0, 2), true)
+  assert.ok(scene.gain.value < 1)
+  context.sources.at(-1).onended()
+  assert.equal(scene.gain.value, 1)
+  sound.update(5, 0, 0, true, 1)
+  assert.equal(master.gain.value, 0)
+  context.currentTime++
+  sound.update(6, 0, 0, false)
+  assert.equal(level.gain.value, 0)
+  assert.ok(master.gain.value > 0)
+  sound.dispose()
+  assert.equal(source.stoppedAt, 0)
+  assert.equal(level.outputs.length, 0)
+})
+
+test('Kite, snow steps and the wolf use separate field regions without interrupting Mara', async (t) => {
+  const { sound, context, scene } = setup(t)
+  const field = await fieldTrack(sound, context)
+  await load(sound, context)
+  sound.speak(0, 7)
+  const voice = context.sources.at(-1)
+  for (const [effect, seed, offset, duration] of [
+    ['bark', 0.1, 0.69, 0.64],
+    ['bark', 0.8, 0.105, 0.4],
+    ['foot', 0.1, 1.65, 0.7],
+    ['foot', 0.3, 2.41, 0.7],
+    ['foot', 0.6, 3.17, 0.7],
+    ['foot', 0.8, 3.93, 0.7],
+    ['howl', 0.5, 4.8, 2.84],
+  ]) {
+    context.currentTime += 0.5
+    Math.random = () => seed
+    const start = context.sources.length
+    if (effect === 'howl') sound.howl()
+    else sound.play(effect)
+    const active = context.sources.slice(start)
+    const samples = active.filter((x) => x.buffer === field)
+    assert.equal(samples.length, 1)
+    const sample = samples[0]
+    assert.equal(sample.started[0], 0)
+    assert.ok(Math.abs(sample.started[1] - offset) < 1e-6)
+    assert.equal(sample.started[2], duration)
+    assert.ok(sample.started[1] + duration < 8)
+    assert.ok(sample.playbackRate.value >= 0.88 && sample.playbackRate.value <= 1.08)
+    assert.equal(sample.outputs[0], scene)
+    assert.equal(active.length, effect === 'foot' ? 2 : 1)
+    if (effect !== 'howl') {
+      sound.play(effect)
+      assert.equal(context.sources.length, start + active.length)
+    }
+    for (const source of active) {
+      source.onended()
+      assert.equal(source.outputs.length, 0)
+    }
+  }
+  assert.equal(voice.stoppedAt, undefined)
+  assert.ok(scene.gain.value < 1)
+  voice.onended()
+  assert.equal(scene.gain.value, 1)
+})
+
+test('Muted and paused field effects remain silent and layered footsteps respect the voice cap', async (t) => {
+  const { sound, context } = setup(t)
+  await fieldTrack(sound, context)
+  const count = context.sources.length
+  const trigger = () => {
+    sound.play('foot')
+    sound.play('bark')
+    sound.howl()
+  }
+  sound.mute(true)
+  trigger()
+  sound.mute(false)
+  sound.update(0, 0, 0, true)
+  trigger()
+  assert.equal(context.sources.length, count)
+  sound.update(0, 0, 0, false)
+  for (let i = 0; i < 15; i++) sound.howl()
+  sound.play('foot')
+  assert.ok(context.sources.length <= count + 16)
+  trigger()
+  assert.equal(context.sources.length, count + 16)
+  context.sources.at(-1).onended()
+  sound.howl()
+  assert.equal(context.sources.length, count + 17)
+})
+
+test('Unavailable or incomplete field audio leaves synthetic effects working and supports recovery', async (t) => {
+  const { sound, context, scene } = setup(t)
+  t.mock.method(console, 'warn', () => {})
+  const count = context.sources.length
+  await sound.loadField(async () => {
+    throw new Error('Missing recording')
+  })
+  const failed = sound.loadField(async () => new ArrayBuffer(10))
+  await Promise.resolve()
+  context.decodes.at(-1).reject(new Error('Unreadable field track'))
+  await failed
+  await fieldTrack(sound, context, 18.5)
+  sound.howl()
+  assert.equal(context.sources.length, count)
+  sound.play('bark')
+  sound.play('foot')
+  assert.equal(context.sources.length, count + 2)
+  for (const source of context.sources.slice(count)) {
+    assert.deepEqual(source.started, [])
+    assert.equal(source.outputs[0], scene)
+    assert.ok(source.buffer.duration > 0)
+    source.onended()
+  }
+  const recovered = await fieldTrack(sound, context)
+  sound.howl()
+  assert.equal(context.sources.at(-1).buffer, recovered)
+})
+
+test('Late and concurrent field loads cannot duplicate river loops or reuse a disposed graph', async (t) => {
+  const { sound, context } = setup(t)
+  const obsolete = sound.loadField(async () => new ArrayBuffer(16))
+  await Promise.resolve()
+  sound.dispose()
+  sound.unlock()
+  const next = sound.mix.context
+  const count = next.sources.length
+  context.decodes[0].resolve({ duration: 19 })
+  await obsolete
+  sound.howl()
+  assert.equal(next.sources.length, count)
+  const slower = sound.loadField(async () => new ArrayBuffer(16))
+  const winner = await fieldTrack(sound, next)
+  next.decodes[0].resolve({ duration: 20 })
+  await slower
+  let reads = 0
+  await sound.loadField(async () => {
+    reads++
+    return new ArrayBuffer(16)
+  })
+  assert.equal(reads, 0)
+  assert.equal(next.sources.length, count + 1)
+  sound.howl()
+  assert.equal(next.sources.at(-1).buffer, winner)
+})

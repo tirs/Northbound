@@ -1,4 +1,4 @@
-import { valid, type Checkpoint } from './expedition'
+import { readCheckpoint, type Checkpoint } from './expedition'
 const id = 'northbound-lake-v1'
 export const get = (key: string) => {
   try {
@@ -42,11 +42,10 @@ async function access(write?: Checkpoint): Promise<unknown> {
   })
 }
 export async function restore() {
-  const data = await access()
-  if (valid(data)) return data
+  const data = readCheckpoint(await access())
+  if (data) return data
   try {
-    const s = JSON.parse(get('save') ?? 'null')
-    if (valid(s)) return s
+    return readCheckpoint(JSON.parse(get('save') ?? 'null'))
   } catch {}
   return null
 }

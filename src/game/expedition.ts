@@ -1,4 +1,30 @@
 import { introCues, type LineId } from './dialogue.ts'
+import {
+  initialRpg,
+  validRpg,
+  withinCapacity,
+  migrateRpg,
+  updateSurvival,
+  travelFactor,
+  expeditionEvent,
+} from '../rpg/survival.ts'
+import { timberHeight } from '../world/timber.ts'
+import {
+  type Crossing,
+  type WolfResponse,
+  berries,
+  sign,
+  wolfTrail,
+  wolfLookAt,
+  cairn,
+  crossingPoint,
+  inChannel,
+  onFarBank,
+  onTrail,
+  trailPosition,
+  trailStep,
+  directTrail,
+} from './river.ts'
 export type Point = { x: number; z: number }
 export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z)
 export const bearing = (a: Point, b: Point) => Math.atan2(b.x - a.x, a.z - b.z)
@@ -32,6 +58,9 @@ export function shore(x: number, z: number) {
   )
 }
 export function height(x: number, z: number) {
+  return z <= -100 ? timberHeight(x, z) : lakeHeight(x, z)
+}
+export function lakeHeight(x: number, z: number) {
   const edge = shore(x, z)
   const distanceFromLake = Math.max(0, Math.abs(x) - 32, -z - 93, z - 18)
   const ridge =
@@ -58,6 +87,12 @@ export const actions = [
   ['Make camp', 'Pitch the emergency tarp at the windbreak.', 'Pitch shelter'],
   ['Start the fire', 'Use your striker and the two bundles.', 'Light fire'],
   ['Settle in', 'Warm up at the fire, then rest.', 'Rest until dawn'],
+  ['Forage for food', 'Look for red berries under the spruce.', 'Gather berries'],
+  ['Find the crossing', 'Read the trail sign overlooking the river.', 'Read sign'],
+  ['Reach the river', 'Check the bank before crossing.', 'Check crossing'],
+  ['Cross the river', 'Stay on the marked crossing with Kite.', 'Reach far bank'],
+  ['Wolf on the trail', 'Keep Kite close and approach the bend.', 'Face the wolf'],
+  ['Find the trail cairn', 'Follow the ridge to the cairn above the canyon.', 'Read cairn'],
 ] as const
 export const gate = { x: -10, z: -58 }
 export const tent = { x: -14, z: -87.5 }
@@ -65,7 +100,12 @@ export const safe = (p: Point) => distance(p, ice) > 8.5
 export type Mode = 'intro' | 'play' | 'ending' | 'collapsed'
 export function initial() {
   return {
-    version: 1,
+    version: 2,
+    rpg: initialRpg(),
+    route: '' as Crossing | '',
+    wolf: '' as WolfResponse | '',
+    wolfSeen: false,
+    complete: false,
     stage: 0,
     mara: { x: 0, z: 0 },
     dog: { x: 1.45, z: -1.25 },
@@ -86,11 +126,45 @@ export function initial() {
   }
 }
 export type Checkpoint = ReturnType<typeof initial>
+function validProgress(s: Checkpoint) {
+  const { pack, completed, remainingFruit } = s.rpg
+  if (s.stage < 2 && (s.usedWrap || pack.ration || pack.cloth)) return false
+  if (s.stage < 5 && pack.gauze) return false
+  if (s.stage < 8 && pack.branch) return false
+  if (s.stage < 10 && (pack.splint || pack.wrap)) return false
+  if (s.stage < 12 && (pack.berries || remainingFruit)) return false
+  const earliest = {
+    paw: 1,
+    kit: 2,
+    track: 4,
+    medicine: 5,
+    bandage: 6,
+    wood: 8,
+    fire: 10,
+    timber: 11,
+    forage: 12,
+    bridge: 15,
+    ford: 15,
+    wolf: 15,
+    guard: 16,
+    retreat: 16,
+    cut: 16,
+  }
+  return completed.every((key) => {
+    if (s.stage < earliest[key]) return false
+    if (key === 'bridge' || key === 'ford') return s.route === key
+    if (key === 'guard' || key === 'retreat') return s.wolf === key
+    if (key === 'wolf') return s.wolfSeen
+    if (key === 'cut') return s.complete
+    return true
+  })
+}
+
 export function valid(v: unknown): v is Checkpoint {
   if (!v || typeof v !== 'object') return false
   const s = v as Checkpoint
   return (
-    s.version === 1 &&
+    s.version === 2 &&
     Number.isInteger(s.stage) &&
     s.stage >= 0 &&
     s.stage < actions.length &&
@@ -118,19 +192,79 @@ export function valid(v: unknown): v is Checkpoint {
     s.energy <= 100 &&
     s.trust >= 0 &&
     s.trust <= 100 &&
-    [s.dog, s.mara].every((p) => Math.abs(p.x) <= 30.01 && p.z >= -92.01 && p.z <= 12.01) &&
+    s.rest >= 0 &&
+    validRpg(s.rpg) &&
+    (s.stage < 13 ? s.route === '' : s.route === 'bridge' || s.route === 'ford') &&
+    (s.stage < 16 ? s.wolf === '' : s.wolf === 'guard' || s.wolf === 'retreat') &&
+    typeof s.wolfSeen === 'boolean' &&
+    (s.stage === 15 || s.wolfSeen === (s.stage === 16)) &&
+    typeof s.complete === 'boolean' &&
+    (!s.complete || s.stage === 16) &&
+    [s.dog, s.mara].every((p) =>
+      s.stage >= 11 ? onTrail(p, s) : Math.abs(p.x) <= 30.01 && p.z >= -92.01 && p.z <= 12.01,
+    ) &&
     s.time >= 0 &&
     s.wet >= 0 &&
+    s.wet <= 23 &&
     s.comfort >= 0 &&
+    s.comfort <= 35 &&
     (s.stage >= 6 ? s.bandaged : !s.bandaged) &&
     Array.isArray(s.wood) &&
     new Set(s.wood).size === s.wood.length &&
     s.wood.length <= 2 &&
     (s.stage < 7 ? s.wood.length === 0 : s.stage === 7 ? s.wood.length < 2 : s.wood.length === 2) &&
     s.wood.every((i) => Number.isInteger(i) && i >= 0 && i < wood.length) &&
+    withinCapacity(s) &&
+    validProgress(s) &&
     commands.includes(s.command)
   )
 }
+export function readCheckpoint(value: unknown): Checkpoint | null {
+  if (valid(value)) return structuredClone(value)
+  if (!value || typeof value !== 'object') return null
+  const legacy = value as Partial<Checkpoint>
+  if (
+    legacy.version !== 1 ||
+    typeof legacy.stage !== 'number' ||
+    !Number.isInteger(legacy.stage) ||
+    legacy.stage < 0 ||
+    legacy.stage > 10 ||
+    'rpg' in legacy
+  )
+    return null
+  const upgraded = {
+    ...legacy,
+    version: 2,
+    route: '',
+    wolf: '',
+    wolfSeen: false,
+    complete: false,
+    rpg: migrateRpg(legacy.stage),
+  }
+  return valid(upgraded) ? structuredClone(upgraded) : null
+}
+
+export function timberlineStart(previous?: Checkpoint): Checkpoint {
+  const next = previous
+    ? structuredClone(previous)
+    : { ...initial(), rpg: migrateRpg(10), trust: 64, bandaged: true, wood: [0, 1] }
+  Object.assign(next, {
+    stage: 11,
+    mara: { x: -5, z: -121 },
+    dog: { x: -3.65, z: -121 },
+    heading: 0,
+    dogHeading: 0,
+    yaw: 0,
+    command: 'Heel',
+    energy: 100,
+    warmth: Math.max(88, next.warmth),
+    wet: 0,
+    comfort: 0,
+  })
+  expeditionEvent(next, 'timber')
+  return next
+}
+
 type Hull = [number, number, number, number]
 const clearance = 0.36
 const thinIceRadius = 8.85
@@ -325,6 +459,7 @@ export class Expedition {
   carrying = -1
   scoutPoint: Point | null = null
   goTo: Point | null = null
+  onChoice: (key: 'river' | 'wolf') => void = () => {}
   onLine: (key: LineId) => void = () => {}
   onEffect: (e: Effect) => void = () => {}
   onSave: (s: Checkpoint) => void = () => {}
@@ -354,6 +489,18 @@ export class Expedition {
       case 9:
       case 10:
         return camp
+      case 11:
+        return berries
+      case 12:
+        return sign
+      case 13:
+        return crossingPoint(s.route, 'near')
+      case 14:
+        return crossingPoint(s.route, 'far')
+      case 15:
+        return wolfTrail
+      case 16:
+        return cairn
       default:
         return camp
     }
@@ -371,20 +518,32 @@ export class Expedition {
   }
   get reach() {
     if (this.stage === 6) return 4.5
+    if (this.stage === 13 || this.stage === 14) return 1.2
+    if (this.stage >= 11) return 1.8
     if (this.stage === 3) return Infinity
     if ([1, 4, 7, 8, 9].includes(this.stage)) return 1.24
     return 2.6
   }
+  private clear(a: Point, b: Point) {
+    return this.stage >= 11 ? directTrail(a, b, this.state) : clearPath(a, b, this.stage >= 9)
+  }
   canReach() {
-    return (
-      this.stage === 3 ||
-      (this.range <= this.reach && clearPath(this.state.mara, this.target, this.stage >= 9))
-    )
+    return this.stage === 3 || (this.range <= this.reach && this.clear(this.state.mara, this.target))
   }
   get isLit() {
-    return this.stage >= 10
+    return this.stage === 10
   }
   get hint() {
+    if (this.stage === 13)
+      return this.state.route === 'bridge'
+        ? 'Head west to the spruce bridge.'
+        : 'Head east to the shallows.'
+    if (this.stage === 14)
+      return this.state.route === 'bridge'
+        ? 'Walk along the logs to the far bank.'
+        : 'Follow the stones through the shallows.'
+    if (this.stage === 15 && this.state.wolfSeen)
+      return 'Keep your distance. Decide how to pass the wolf.'
     return this.stage === 7
       ? this.state.wood.length + ' / 2 bundles. Collect or ask Kite to Fetch.'
       : actions[this.stage][1]
@@ -404,14 +563,16 @@ export class Expedition {
       onEffect: this.onEffect,
       onSave: this.onSave,
       onLine: this.onLine,
+      onChoice: this.onChoice,
     })
-    if (s && valid(s)) {
-      this.state = structuredClone(s)
+    const restored = readCheckpoint(s)
+    if (restored) {
+      this.state = restored
       this.mode = 'play'
       this.fire = this.isLit ? 1 : 0
       this.returning = true
-      if (['Fetch', 'Scout', 'Track'].includes(s.command))
-        this.state.command = s.stage === 4 ? 'Track' : 'Heel'
+      if (['Fetch', 'Scout', 'Track'].includes(restored.command))
+        this.state.command = restored.stage === 4 ? 'Track' : 'Heel'
     }
   }
   play() {
@@ -419,12 +580,63 @@ export class Expedition {
     this.elapsed = 0
     this.save()
   }
-  private story(key: LineId) {
+  enterTimberline() {
+    if (this.mode !== 'ending' || this.stage !== 10) return
+    this.start(timberlineStart(this.state))
     this.returning = false
-    this.advance('')
+    this.onLine('timber')
+    this.save()
+  }
+  chooseRoute(choice: Crossing) {
+    if (this.mode !== 'play' || this.stage !== 12 || !this.canReach()) return
+    if (choice !== 'bridge' && choice !== 'ford') return
+    this.state.route = choice
+    this.advance(choice === 'bridge' ? 'Follow the west bank.' : 'Follow the east bank.')
+    this.onLine(choice)
+  }
+  private encounter() {
+    const s = this.state
+    if (s.wolfSeen) return
+    s.wolfSeen = true
+    s.command = 'Heel'
+    this.bark = 1
+    this.onEffect('bark')
+    this.say(expeditionEvent(s, 'wolf'))
+    this.onLine('wolf')
+  }
+  faceWolf(choice: WolfResponse) {
+    if (this.mode !== 'play' || this.stage !== 15 || !this.canReach()) return
+    if (choice !== 'guard' && choice !== 'retreat') return
+    this.encounter()
+    this.state.wolf = choice
+    if (choice === 'guard') {
+      this.bark = 1
+      this.onEffect('bark')
+    }
+    this.state.command = 'Heel'
+    this.advance(expeditionEvent(this.state, choice))
+    this.onLine('safe')
+  }
+  private story(
+    key:
+      | 'paw'
+      | 'kit'
+      | 'radio'
+      | 'medicine'
+      | 'bandage'
+      | 'branches'
+      | 'wood'
+      | 'tarp'
+      | 'fire'
+      | 'forage',
+  ) {
+    this.returning = false
+    this.advance(
+      key === 'radio' || key === 'branches' || key === 'tarp' ? '' : expeditionEvent(this.state, key),
+    )
     this.onLine(key)
   }
-  advance(text: string) {
+  private advance(text: string) {
     this.state.stage++
     this.goTo = null
     this.say(text)
@@ -459,7 +671,7 @@ export class Expedition {
       return
     }
     const s = this.state
-    if ([0, 1, 2, 4, 5, 7, 8, 9].includes(this.stage)) {
+    if ([0, 1, 2, 4, 5, 7, 8, 9, 11, 13].includes(this.stage)) {
       this.interaction = {
         stage: this.stage,
         elapsed: 0,
@@ -520,12 +732,47 @@ export class Expedition {
         this.onLine('dawn')
         this.save()
         break
+      case 11:
+        this.story('forage')
+        break
+      case 12:
+        this.onChoice('river')
+        break
+      case 13:
+        s.command = 'Heel'
+        this.advance('Cross with Kite at your side.')
+        break
+      case 14:
+        if (!s.route) return
+        if (!onFarBank(s.dog)) {
+          s.command = 'Heel'
+          this.say('Kite is coming. Wait for him to reach the bank.')
+          return
+        }
+        this.advance(expeditionEvent(s, s.route))
+        this.onLine('across')
+        break
+      case 15:
+        this.encounter()
+        this.onChoice('wolf')
+        break
+      case 16:
+        if (!s.complete) {
+          this.say(expeditionEvent(s, 'cut'))
+          s.complete = true
+        }
+        this.mode = 'ending'
+        this.elapsed = 0
+        this.onEffect('end')
+        this.onLine('cut')
+        this.save()
+        break
     }
   }
   guide() {
     if (this.mode !== 'play') return
     this.goTo = this.canReach() ? null : { ...this.target }
-    this.state.yaw = bearing(this.state.mara, this.target)
+    this.state.yaw = bearing(this.state.mara, this.stage === 15 && !this.goTo ? wolfLookAt : this.target)
     this.pitch = 0.13
   }
   command(cmd: Command) {
@@ -536,7 +783,11 @@ export class Expedition {
       return
     }
     if (cmd === 'Fetch' && s.stage !== 7) {
-      this.say('Kite can fetch dry wood once you reach the trees.')
+      this.say(
+        this.stage >= 11
+          ? 'Kite can help you track the trail.'
+          : 'Kite can fetch dry wood once you reach the trees.',
+      )
       return
     }
     if (cmd === 'Fetch' && s.command === 'Fetch') {
@@ -551,7 +802,7 @@ export class Expedition {
     this.scoutPoint = null
     if (cmd === 'Track' && s.stage === 3) {
       s.command = 'Track'
-      this.advance('Kite has the scent. Follow him across the lake.')
+      this.advance(expeditionEvent(s, 'track') || 'Kite has the scent. Follow him across the lake.')
       this.onLine('track')
       return
     }
@@ -559,16 +810,19 @@ export class Expedition {
       this.fetchIndex = this.nearestWood()
       this.say('Kite is bringing back a bundle.')
     } else if (cmd === 'Comfort') {
-      if (distance(s.dog, s.mara) < 2.8 && clearPath(s.dog, s.mara, this.stage >= 9)) {
+      if (distance(s.dog, s.mara) < 2.8 && this.clear(s.dog, s.mara)) {
         s.comfort = 35
         s.trust = clamp(s.trust + 6, 0, 100)
         s.energy = 100
-        this.say('Kite leans in. Trust improved.')
+        this.say(expeditionEvent(s, 'comfort') || 'Kite leans in. Trust improved.')
         this.bark = 0.9
       } else this.say('Kite is coming closer. Use Comfort again beside him.')
     } else if (cmd === 'Scout') {
       const ahead = forward(s.mara, s.yaw, 9)
-      if (touches(s.mara, ahead, ice, thinIceRadius)) {
+      if (s.stage >= 11) {
+        this.scoutPoint = trailPosition(ahead, s)
+        this.say(s.stage === 15 ? 'Kite stays alert for the wolf.' : 'Kite checks the forest trail.')
+      } else if (touches(s.mara, ahead, ice, thinIceRadius)) {
         this.scoutPoint = { x: s.mara.x < ice.x ? -10 : 12, z: ice.z }
         this.say('Kite barks at the cracks and finds a way around.')
         this.bark = 1
@@ -589,6 +843,10 @@ export class Expedition {
     const s = this.state
     if (s.stage < 2 || s.usedWrap || this.mode !== 'play') {
       this.say('No blanket available.')
+      return
+    }
+    if (inChannel(s.mara)) {
+      this.say('Reach dry ground before using the blanket.')
       return
     }
     if (!safe(s.mara)) {
@@ -643,16 +901,17 @@ export class Expedition {
     }
     let angle = s.yaw + Math.atan2(right, front)
     let amount = clamp(moving)
-    const pitched = this.stage >= 9
+    const timber = s.stage >= 11
+    const pitched = s.stage >= 9 && !timber
     let waypoint: Point | null = null
     if (this.goTo) {
       this.goTo = { ...this.target }
       if (this.range <= this.reach - 0.12 && this.canReach()) {
         this.goTo = null
         this.speed = 0
-        s.yaw = bearing(p, this.target)
+        s.yaw = bearing(p, this.stage === 15 ? wolfLookAt : this.target)
       } else {
-        waypoint = this.path.step(p, this.goTo, pitched)
+        waypoint = timber ? trailStep(p, this.goTo, s) : this.path.step(p, this.goTo, pitched)
         angle = bearing(p, waypoint)
         s.yaw += wrap(angle - s.yaw) * Math.min(1, dt * 2.6)
         amount = 1
@@ -660,15 +919,17 @@ export class Expedition {
     }
     if (s.energy <= 2) this.winded = true
     if (s.energy >= 20) this.winded = false
-    const run = sprint && !this.winded && amount > 0.1
+    const crossing = timber && inChannel(p)
+    const run = sprint && !this.winded && amount > 0.1 && !crossing
     this.speed = mix(
       this.speed,
-      (run ? 3.85 : 1.57) * amount * (s.wet > 0 ? 0.78 : 1),
+      (run ? 3.85 : 1.57) * amount * (s.wet > 0 ? 0.78 : 1) * travelFactor(s),
       1 - Math.exp(-dt * 12),
     )
     if (amount > 0.02) s.heading += wrap(angle - s.heading) * (1 - Math.exp(-dt * 14))
     const travel = waypoint ? Math.min(this.speed * dt, distance(p, waypoint)) : this.speed * dt
-    const next = constrain(forward(p, waypoint ? angle : s.heading, travel), pitched, false)
+    const proposed = forward(p, waypoint ? angle : s.heading, travel)
+    const next = timber ? trailPosition(proposed, s, p) : constrain(proposed, pitched, false)
     const step = distance(p, next)
     this.stride += step
     this.walkCycle += step / (this.speed > 2.4 ? 2.38 : 1.43)
@@ -686,19 +947,17 @@ export class Expedition {
     const onIce = !safe(p)
     if (onIce && s.wet <= 0) {
       this.onEffect('ice')
-      this.say('Ice gave way. Move to the white snow and use your blanket.')
+      this.say(expeditionEvent(s, 'ice') || 'Ice gave way. Move to the white snow and use your blanket.')
       s.wet = 23
       s.warmth = Math.max(1, s.warmth - 19)
       this.flash = 1
     }
-    if (!onIce) s.wet = Math.max(0, s.wet - dt)
-    s.warmth = clamp(
-      s.warmth +
-        (this.isLit && distance(p, camp) < 5 ? 6.5 : s.wet > 0 ? -0.87 : run ? -0.15 : -0.265) * dt,
-      0,
-      100,
-    )
-    if (s.warmth <= 0) {
+    if (crossing && s.route === 'ford') s.wet = Math.max(3, s.wet)
+    else if (!onIce) s.wet = Math.max(0, s.wet - dt)
+    const atCamp = (this.isLit && distance(p, camp) < 5) || (s.stage === 16 && this.canReach())
+    s.warmth = clamp(s.warmth + (atCamp ? 6.5 : s.wet > 0 ? -0.87 : run ? -0.15 : -0.265) * dt, 0, 100)
+    if (s.stage === 15 && distance(p, wolfTrail) < 8.5) this.encounter()
+    if (!updateSurvival(s, dt, run, atCamp) || s.warmth <= 0) {
       this.mode = 'collapsed'
       this.onEffect('cold')
       return
@@ -707,6 +966,11 @@ export class Expedition {
     if (this.stage === 6 && this.range <= this.reach) this.interact()
     const heel = s.command === 'Heel' && this.speed > 0.14 && !this.interaction
     let goal = forward(p, s.heading, heel ? 0.34 : -0.53, 1.32)
+    if (s.stage === 14 && s.command === 'Heel' && this.canReach()) {
+      // Heel normally rests behind Mara. At the crossing, bring Kite fully onto dry ground.
+      const bank = this.target
+      goal = { x: bank.x + (p.x < bank.x ? 0.95 : -0.95), z: bank.z }
+    }
     if (this.interaction && [0, 5].includes(this.interaction.stage)) {
       goal = forward(p, bearing(p, this.interaction.pos), 0.93)
     }
@@ -737,8 +1001,8 @@ export class Expedition {
       goal = p
     }
     if (distance(d, p) < 0.48 && distance(d, goal) < 0.39) goal = outsideDisc(d, p, 0.94)
-    const dogGoal = constrain(goal, pitched, true)
-    const point = this.dogPath.step(d, dogGoal, pitched)
+    const dogGoal = timber ? trailPosition(goal, s) : constrain(goal, pitched, true)
+    const point = timber ? trailStep(d, dogGoal, s) : this.dogPath.step(d, dogGoal, pitched)
     const dist = distance(d, point)
     const final = distance(point, dogGoal) < 0.001
     const rest = final && dist < (heel ? 0.0001 : 0.39)
@@ -747,7 +1011,7 @@ export class Expedition {
       const side = wrap(heading - bearing(d, p)) >= 0 ? 1 : -1
       const margin = Math.asin(clamp(0.5 / Math.max(0.5, distance(d, p))))
       const alternate = bearing(d, p) + side * margin
-      if (clearPath(d, forward(d, alternate, 0.35), pitched)) heading = alternate
+      if (this.clear(d, forward(d, alternate, 0.35))) heading = alternate
     }
     if (!rest || distance(d, p) < 3)
       s.dogHeading += wrap(heading - s.dogHeading) * (1 - Math.exp(-dt * 8))
@@ -766,7 +1030,7 @@ export class Expedition {
     if (!rest && dist > 0.00001) {
       const path = forward(d, heading, Math.min(dist, travelSpeed * dt))
       const adjusted = distance(path, p) < 0.48 ? outsideDisc(path, p, 0.48) : path
-      const accepted = constrain(adjusted, pitched, true)
+      const accepted = timber ? trailPosition(adjusted, s, d) : constrain(adjusted, pitched, true)
       const moved = distance(d, accepted)
       this.dogSpeed = moved / dt
       this.dogCycle += moved / (this.dogSpeed > 1.06 ? 1 : 0.505)

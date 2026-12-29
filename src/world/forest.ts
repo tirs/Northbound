@@ -1,4 +1,5 @@
-import { height } from '../game/expedition'
+import { lakeHeight } from '../game/expedition.ts'
+import { blaze, bridgeX, channelRocks, fordX, riverZ, timberBed, trailDistance } from './timber.ts'
 
 type Vector = [number, number, number]
 type Detail = 0 | 1 | 2
@@ -18,7 +19,8 @@ function direction(x: number, y: number, z: number): Vector {
   return [x * inverse, y * inverse, z * inverse]
 }
 
-export function makeForest() {
+export function makeForest(timber = false, low = false) {
+  const height = timber ? timberBed : lakeHeight
   const treeline: number[] = [],
     branches: number[] = [],
     grass: number[] = []
@@ -49,9 +51,13 @@ export function makeForest() {
     vertex(c, n, color, lc)
   }
 
-  function stone(x: number, z: number, radius: number) {
-    const y = height(x, z)
-    const rise = radius * random(0.39, 0.95)
+  function stone(
+    x: number,
+    z: number,
+    radius: number,
+    y = height(x, z),
+    rise = radius * random(0.39, 0.95),
+  ) {
     const aspect = random(0.58, 1.15)
     const tilt = random(-0.24, 0.24)
     const angle = random(0, tau)
@@ -67,7 +73,10 @@ export function makeForest() {
       const v = d * Math.sin(a) * aspect
       const shoulder = random(0.36, 0.673) + (tilt * u) / radius
       const width = random(0.55, 0.81)
-      rings[0].push([x + u, y - radius * 0.257, z + v])
+      const foot = y - radius * 0.257
+      const skirt =
+        timber && Math.abs(z - riverZ) < 6 ? Math.min(foot, height(x + u, z + v) - 0.17) : foot
+      rings[0].push([x + u, skirt, z + v])
       rings[1].push([x + u * 0.98, y + rise * shoulder, z + v * 0.94])
       rings[2].push([x + u * width, y + rise * (shoulder + 0.171), z + v * width])
       rings[3].push([x + u * 0.48, y + rise * (0.88 + (0.57 * tilt * u) / radius), z + v * 0.47])
@@ -173,12 +182,10 @@ export function makeForest() {
             z + dz * u * radius + dx * width,
           ]
         }
-        patch(
-          branches,
-          [p(0, 0), p(1, 0), p(0, 1), p(1, 1)],
-          [dx, 0.5, dz],
-          tint * random(0.61, 0.97) * (0.75 + t * 0.36),
-        )
+        // Sample every branch for a stable forest layout, then thin distant work on low.
+        const branchTint = tint * random(0.61, 0.97) * (0.75 + t * 0.36)
+        if (timber && low && j % 2) continue
+        patch(branches, [p(0, 0), p(1, 0), p(0, 1), p(1, 1)], [dx, 0.5, dz], branchTint)
       }
     }
   }
@@ -195,6 +202,89 @@ export function makeForest() {
       const point = (s: number, k: number): Vector => [x + dx * s + lean * k, y + h * k, z + dz * s]
       patch(grass, [point(-1, 1), point(1, 1), point(-1, 0), point(1, 0)], [0, 1, 0], random(0.55, 0.99))
     }
+  }
+  function result() {
+    if (cursor > vertices.length) throw new Error('Forest triangle budget exceeded')
+    return {
+      grass: new Float32Array(grass),
+      solid: vertices.subarray(0, cursor),
+      branches: new Float32Array(branches),
+      treeline: new Float32Array(treeline),
+    }
+  }
+  if (timber) {
+    const pines: Tree[] = []
+    // The central aisle stays clear for the dog, camera boom and both river approaches.
+    const clear = (x: number, z: number, margin: number) =>
+      Math.abs(z - riverZ) < 6.1 ||
+      Math.hypot(x - blaze.x, z - blaze.z) < 1.7 ||
+      Math.hypot(x + 5, z + 121) < 5 ||
+      Math.hypot(x + 6, z + 193) < 6.7 ||
+      (z < -170 && z > -183 && Math.abs(x) < 10) ||
+      (z < -199 && Math.abs(x + 4) < 17) ||
+      trailDistance(x, z) < margin
+    for (let j = 0; j < 550; j++) {
+      const x = random(-33, 33),
+        z = random(-211, -108)
+      if (clear(x, z, 4.85)) continue
+      if (pines.some(([u, v]) => (x - u) ** 2 + (z - v) ** 2 < 11)) continue
+      const close = trailDistance(x, z) < 9.1 && pines.length < 160
+      pines.push([x, z, random(5.8, 13.4), close ? 2 : 1])
+    }
+    for (let i = 0; i < 225; i++) {
+      const x = random(-75, 75),
+        z = random(-253, -76)
+      if (Math.abs(x) < 32 && z < -113 && z > -209) continue
+      const h = random(6.5, 15)
+      for (let j = 0; j < 7; j++) {
+        const px = x + random(-4.5, 4.5),
+          pz = z + random(-4.5, 4.5)
+        if (Math.abs(pz - riverZ) > 6.25 && !clear(px, pz, 4.5))
+          pines.push([px, pz, h * random(0.53, 1.16), 0])
+      }
+    }
+    for (const [x, z, h, detail] of pines) {
+      spruce(x, z, h, detail)
+      if (detail === 0) continue
+      if (detail === 2 || random(0, 1) < 0.32) {
+        stone(x + random(-1, 1), z + random(-1, 1), random(0.46, 1.41))
+        spruce(x + random(-1, 1), z + random(-1, 1), random(1.2, 4), 1)
+      }
+    }
+    for (let j = 0; j < 455; j++) {
+      const x = random(-25, 25),
+        z = random(-204, -115)
+      if (Math.abs(z - riverZ) < 5 || trailDistance(x, z) < 1.1) continue
+      for (let k = 0; k < 4; k++)
+        thicket(x + random(-0.74, 0.74), z + random(-0.5, 0.5), random(0.19, 0.54))
+      if (j % 6 === 0) stone(x, z, random(0.1, 0.34))
+    }
+    for (const dir of [-1, 1]) {
+      for (let k = 0; k < 76; k++) {
+        const x = random(-37, 37),
+          z = riverZ + dir * random(3.9, 5.5)
+        if (Math.abs(x - bridgeX) < 2 || Math.abs(x - fordX) < 2.5) continue
+        stone(x, z, random(0.12, 0.96))
+        thicket(x, z + dir * 0.8, random(0.31, 0.61))
+      }
+    }
+    for (const [x, z, radius] of channelRocks) {
+      stone(x, z, radius, -0.21, 0.62 * radius + 0.13)
+      stone(x + 0.81 * radius, z + 0.3 * radius, radius * 0.52, -0.17, 0.32 * radius + 0.11)
+    }
+    for (let k = 0; k < 38; k++) {
+      const x = fordX + random(-2.3, 2.3),
+        z = riverZ + random(-3.76, 3.76)
+      if (Math.abs(x - fordX) > 0.6) stone(x, z, random(0.17, 0.53), -0.165, random(0.11, 0.259))
+    }
+    // A stone cairn supports the survey staff that marks the trail to the canyon.
+    let base = height(-6, -193)
+    for (const r of [1.02, 0.82, 0.619, 0.493, 0.37, 0.23]) {
+      const rise = 0.36 * r + 0.07
+      stone(-6 + random(-0.068, 0.068), -193 + random(-0.095, 0.095), r, base, rise)
+      base += rise * 0.79
+    }
+    return result()
   }
   // This crescent frames the shelter and leaves the three firewood approaches open.
   const trees: Tree[] = [
@@ -304,11 +394,5 @@ export function makeForest() {
     stone(random(-28, 28), random(-92, -60), random(0.044, 0.165))
   }
 
-  if (cursor > vertices.length) throw new Error('Forest triangle budget exceeded')
-  return {
-    grass: new Float32Array(grass),
-    solid: vertices.subarray(0, cursor),
-    branches: new Float32Array(branches),
-    treeline: new Float32Array(treeline),
-  }
+  return result()
 }

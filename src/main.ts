@@ -2,6 +2,10 @@ import { Narration } from './engine/voice'
 import { voiceTrack } from './game/dialogue'
 import { SceneViewer, subjects } from './game/viewer'
 import './style.css'
+import './ui/pack.css'
+import { fieldPack } from './ui/pack'
+import { fordSafe, guardReady } from './rpg/survival'
+import { riverZ } from './world/timber'
 import { vec4 } from 'gl-matrix'
 import { Renderer, models, textures, weather, type Resources } from './engine/render'
 import { Soundscape } from './engine/audio'
@@ -30,7 +34,11 @@ const game = new Expedition(),
   sound = new Soundscape()
 const voice = new Narration(sound)
 voice.volume = Number(get('voiceLevel') ?? 1)
-game.onLine = (key) => voice.read(key)
+game.onLine = (key) => {
+  if (key === 'wolf') sound.howl()
+  voice.read(key)
+}
+game.onChoice = (key) => encounter(key)
 const title = el('title'),
   modal = el('modal'),
   hud = el('hud'),
@@ -83,6 +91,9 @@ function audio() {
   set('mute', muted ? '1' : '0')
 }
 function refreshSave() {
+  const forest = save && save.stage >= 11
+  text('chapterNo', forest ? 'Chapter 02' : 'Chapter 01')
+  text('chapterName', forest ? 'Timberline' : 'Glacial Lake')
   show('resumeGame', !!save)
   el('newGame').classList.toggle('primary', !save)
 }
@@ -226,7 +237,9 @@ function settings() {
 function credits() {
   panel('credits', 'Credits')
   line('Northbound is an original survival story. Mara Voss and Kite are fictional characters.')
-  line('Mara’s narration was generated with Sound and edited for this chapter.')
+  line(
+    'Mara’s dialogue, footsteps, river and wildlife recordings were generated with Sound and edited for the game.',
+  )
   line(
     'Built with Blender, WebGL 2, TypeScript and gl-matrix. Noto Sans by Google. The title art, mountain panoramas, ice, foliage and surface textures use generated imagery.',
   )
@@ -239,12 +252,15 @@ function controls() {
   row('Look around', 'Drag or arrow keys')
   row('Use or walk to objective', 'E or action button')
   row('Kite commands', 'Q or paw button')
-  row('Pack and blanket', 'I or pack button')
+  row('Field pack and skills', 'I or pack button')
   row('Pause', 'Esc or pause button')
   row('Hide or show HUD', 'H')
   row('Replay dialogue', 'V')
   line(
     'Travel manually to explore. Select Guide to follow a safe route. The dark patch in the middle of the lake is thin ice.',
+  )
+  line(
+    'Use trail marks to train skills in the field pack. Craft supplies by the fire before setting out for Timberline.',
   )
   option('Back', back, true)
 }
@@ -259,30 +275,70 @@ function pause() {
   option('Settings', settings)
   option('Return to title', home)
 }
-function pack() {
+let leavePack: () => void = close
+function pack(backTo: () => void = close) {
+  leavePack = backTo
   panel('pack', 'Field pack')
-  const s = game.state,
-    k = game.stage
-  row('Warmth', Math.round(s.warmth) + '%' + (s.wet > 0 ? ' / wet' : ''))
-  row('Kite', s.bandaged ? 'Paw bandaged' : k ? 'Cut paw' : 'Check paw')
-  row('Trust', Math.round(s.trust) + '%')
-  if (k < 2) line('Find the emergency kit beside the wreck.')
-  else {
-    row('Emergency tarp', k >= 9 ? 'Pitched' : 'Packed')
-    row('Fire kit', k >= 10 ? 'Fire lit' : 'Striker')
-    row('Blanket', s.usedWrap ? 'Used' : '1 left')
-    if (k === 5) row('Bandage', '1 roll')
-    row('Dry spruce', k === 10 ? 'Burning' : s.wood.length + ' bundles')
-    if (!s.usedWrap)
-      option(
-        'Use blanket',
-        () => {
-          close()
-          game.wrapUp()
-        },
-        true,
-      )
+  fieldPack(game, body)
+  option('Back', backTo)
+}
+
+function encounter(kind: 'river' | 'wolf') {
+  const s = game.state
+  const water = kind === 'river'
+  panel('choice', water ? 'The crossing' : 'Wolf on the trail')
+  const decision = (id: string, label: string, detail: string, act: () => void) => {
+    const button = option(
+      '',
+      () => {
+        close()
+        act()
+      },
+      false,
+      body,
+    )
+    button.className = 'decision'
+    button.id = id
+    const name = document.createElement('strong')
+    name.textContent = label
+    const description = document.createElement('span')
+    description.textContent = detail
+    button.append(name, description)
   }
+  if (water) {
+    line('The survey trail splits at the river. Pick a route for both of you.')
+    decision(
+      'bridge',
+      'West bank · Spruce bridge',
+      'Keep your gear dry. The climb uses stamina for both of you.',
+      () => game.chooseRoute('bridge'),
+    )
+    decision(
+      'ford',
+      'East bank · Shallow ford',
+      fordSafe(s)
+        ? 'Your preparation protects your legs. Cold water will still cost warmth.'
+        : 'Risk a leg injury in the current. Train Navigation or equip gaiters for safer footing.',
+      () => game.chooseRoute('ford'),
+    )
+  } else {
+    line('Kite has spotted a wolf beyond the bend. You can check his condition before you move.')
+    decision(
+      'guard',
+      'Ask Kite to guard',
+      guardReady(s)
+        ? 'Kite is steady enough to stand with you. This takes stamina and builds trust.'
+        : 'Kite may hurt his paw. Help him settle, feed him or train Handling first.',
+      () => game.faceWolf('guard'),
+    )
+    decision(
+      'retreat',
+      'Give the wolf room',
+      'Take the longer route. Avoid injury at the cost of warmth and stamina.',
+      () => game.faceWolf('retreat'),
+    )
+  }
+  option('Field pack', () => pack(() => encounter(kind)))
   option('Back', close)
 }
 function wheel() {
@@ -327,29 +383,56 @@ function home() {
 }
 function ending() {
   const s = game.state
-  panel('ending', 'First light')
-  line(
-    'The fire holds through the night. At dawn, Kite noses the bandage and turns toward the timberline.',
-  )
-  row('Time on the lake', Math.floor(s.time / 60) + 'm ' + Math.round(s.time % 60) + 's')
+  const second = game.stage === 16
+  panel('ending', second ? 'Above the Cut' : 'First light')
+  if (second) {
+    line(
+      'A line of old cairns runs down into the canyon. Mara and Kite settle on the ridge for the night.',
+    )
+    row('River crossing', s.route === 'bridge' ? 'Spruce bridge' : 'Shallow ford')
+    row('Wolf encounter', s.wolf === 'guard' ? 'Held ground' : 'Took the detour')
+  } else {
+    line('Kite turns toward the timberline. Prepare by the fire or follow him into the trees.')
+    row('Time on the lake', Math.floor(s.time / 60) + 'm ' + Math.floor(s.time % 60) + 's')
+  }
   row('Kite’s trust', Math.round(s.trust) + '%')
   row('Warmth', Math.round(s.warmth) + '%')
-  line('You survived the Glacial Lake opening. This build ends at camp.')
-  option('Return to title', home, true)
-  option('Stay at camp', () => {
+  row('Unspent trail marks', String(s.rpg.marks))
+  if (second) line('You reached the end of Timberline. The next chapter is The Cut.')
+  else
+    option(
+      'Continue to Timberline',
+      () => {
+        close()
+        clean = false
+        game.enterTimberline()
+        clock = 0
+        last = 0
+      },
+      true,
+    ).id = 'enterTimberline'
+  option('Field pack', () => pack(ending))
+  option(second ? 'Explore the ridge' : 'Stay at camp', () => {
     close()
     game.mode = 'play'
     game.elapsed = 0
   })
+  option('Return to title', home, second)
 }
 function collapsed() {
   voice.stop()
-  panel('collapsed', 'Lost to the cold')
-  line('The cold caught up with Mara. Recover at the last checkpoint and look for a dry route.')
+  panel('collapsed', 'Exhausted')
+  line('Mara can’t keep moving. Return to your checkpoint to recover.')
   option(
     'Retry checkpoint',
     () => {
-      if (save) void start({ ...save, wet: 0, warmth: Math.max(save.warmth, 65) })
+      if (!save) return
+      const retry = structuredClone(save)
+      retry.wet = 0
+      retry.warmth = Math.max(retry.warmth, 65)
+      retry.rpg.health = Math.max(retry.rpg.health, 45)
+      retry.rpg.hunger = Math.min(retry.rpg.hunger, 75)
+      void start(retry)
     },
     true,
   )
@@ -409,18 +492,22 @@ async function start(checkpoint?: Checkpoint, inspect = false) {
   sound.unlock()
   voice.restart()
   close()
+  text('loadText', checkpoint && checkpoint.stage >= 11 ? 'Loading Timberline' : 'Loading Glacial Lake')
   show('utilities', false)
   loading.hidden = false
   running = false
   clean = false
   try {
     await ready
-    const narration = inspect ? undefined : voice.load(() => readAsset(voiceTrack))
+    const audioAssets = Promise.all([
+      sound.loadField(() => readAsset('audio/wild.mp3')),
+      inspect ? undefined : voice.load(() => readAsset(voiceTrack)),
+    ])
     if (!renderer) {
       await new Promise((resolve) => requestAnimationFrame(resolve))
       await loadAssets()
     }
-    await narration
+    await audioAssets
     size()
     clock = 0
     last = 0
@@ -503,7 +590,7 @@ click('saveFrame', () => {
 function fresh() {
   if (save) {
     panel('confirm', 'New game')
-    line('Starting over replaces your Glacial Lake checkpoint after the introduction.')
+    line('Starting over replaces your checkpoint after the introduction.')
     option('Start over', () => void start(), true)
     option('Cancel', close)
   } else void start()
@@ -526,7 +613,8 @@ function escapeKey() {
   if (viewer) return home()
   if (!modal.hidden) {
     const key = modal.dataset.panel ?? ''
-    if (key === 'credits') settings()
+    if (key === 'pack') leavePack()
+    else if (key === 'credits') settings()
     else if (['settings', 'controls'].includes(key)) back()
     else if (!['ending', 'collapsed'].includes(key)) close()
   } else pause()
@@ -549,7 +637,7 @@ click('enableAudio', () => {
 click('pauseGame', pause)
 click('skip', skip)
 click('act', act)
-click('inventory', pack)
+click('inventory', () => pack())
 click('dog', wheel)
 const root = document.documentElement
 if (!document.fullscreenEnabled) show('fullscreen', false)
@@ -580,7 +668,7 @@ window.addEventListener('keydown', (e) => {
         close()
         game.command(commands[Number(k.at(-1)) - 1])
       }
-    } else if (!e.repeat && modal.dataset.panel === 'pack' && k === 'KeyI') close()
+    } else if (!e.repeat && modal.dataset.panel === 'pack' && k === 'KeyI') leavePack()
     return
   }
   if (!running || e.metaKey || e.altKey || e.ctrlKey) return
@@ -708,7 +796,8 @@ function paint(dt: number) {
   game.update(dt, touchRight + axis('KeyD', 'KeyA'), touchFront + axis('KeyW', 'KeyS'), run)
   const s = game.state
   const { storm, heat } = weather(game)
-  sound.update(clock, storm, heat, false)
+  const river = game.stage >= 11 ? clamp(1 - Math.abs(s.mara.z - riverZ) / 26) : 0
+  sound.update(clock, storm, heat, false, river * river)
   const view = renderer!.render(game, clock, quality === 1 || adaptive < 0.66, reduced)
   const cinematic = game.mode === 'intro' || game.mode === 'ending'
   const subtitle = captions || !voice.available ? voice.subtitle : ''
@@ -729,7 +818,10 @@ function paint(dt: number) {
     return
   }
   if (clean) return
+  text('region', game.stage >= 11 ? 'Timberline' : 'Glacial Lake')
   text('objective', game.label)
+  show('marks', s.rpg.marks > 0)
+  text('marks', String(s.rpg.marks))
   text('hint', game.hint)
   const degrees = ((Math.round((s.yaw * 180) / Math.PI) % 360) + 360) % 360
   text(
@@ -744,12 +836,17 @@ function paint(dt: number) {
   text('order', s.command)
   text('temp', Math.round(s.warmth) + '%' + (s.wet > 0 ? ' WET' : ''))
   text('action', game.canReach() ? actions[game.stage][2] : game.goTo ? 'Stop walking' : 'Guide me')
-  const message =
-    game.tipTime > 0
-      ? game.tip
-      : s.warmth < 30
-        ? 'Warmth is low. Check your pack or reach the fire.'
-        : ''
+  const warning =
+    s.warmth < 30
+      ? 'Warmth is low. Check your field pack.'
+      : s.rpg.health < 30
+        ? 'Mara needs treatment. Check your dressings.'
+        : s.rpg.hunger > 76
+          ? 'Hunger is draining your strength. Open the field pack.'
+          : s.rpg.kiteStamina < 20
+            ? 'Kite needs a rest. Try Comfort or feed him.'
+            : ''
+  const message = game.tipTime > 0 && game.tip ? game.tip : warning
   text('speech', [message, subtitle].filter(Boolean).join('\n'))
   el('frost').style.opacity = String(clamp((36 - s.warmth) / 42 + game.flash * 0.75))
   const marker = el('marker'),

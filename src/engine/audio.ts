@@ -173,7 +173,7 @@ interface Design {
 }
 
 const sounds: Record<Effect, Design> = {
-  foot: { seconds: 0.396, peak: 0.29, render: footprint },
+  foot: { seconds: 0.396, peak: 0.155, render: footprint },
   collect: { seconds: 0.303, peak: 0.23, render: buckle },
   cold: { seconds: 2.18, peak: 0.27, render: cold },
   fire: { seconds: 1.36, peak: 0.38, render: ignite },
@@ -304,6 +304,8 @@ export class Soundscape {
   private readonly voices = new Set<AudioBufferSourceNode>()
   private readonly played = new Map<Effect, number>()
   private voiceVolume = 1
+  private field?: AudioBuffer
+  private river?: { source: AudioBufferSourceNode; level: GainNode }
   private dialogueBuffer?: AudioBuffer
   private dialogueVersion = 0
   private activeLine?: ActiveLine
@@ -379,7 +381,7 @@ export class Soundscape {
   private duckScene(): void {
     if (!this.mix) return
     const { scene, context } = this.mix
-    const gain = this.activeLine ? 1 - 0.56 * this.voiceVolume : 1
+    const gain = this.activeLine ? 1 - 0.65 * this.voiceVolume : 1
     scene.gain.setTargetAtTime(gain, context.currentTime, gain < 1 ? 0.022 : 0.15)
   }
 
@@ -433,6 +435,46 @@ export class Soundscape {
     this.duckScene()
   }
 
+  async loadField(read: () => Promise<ArrayBuffer>) {
+    if (!this.mix || this.field) return
+    const { context, scene } = this.mix
+    try {
+      const field = await context.decodeAudioData(await read())
+      if (this.mix?.context !== context || this.field || field.duration < 18.75) return
+      this.field = field
+      const source = context.createBufferSource()
+      const level = context.createGain()
+      level.gain.value = 0
+      source.buffer = field
+      source.loop = true
+      source.loopStart = 8
+      source.loopEnd = 18.75
+      source.connect(level).connect(scene)
+      source.start(0, source.loopStart)
+      this.river = { source, level }
+    } catch (error) {
+      console.warn('Environmental samples unavailable. Using synthesized effects.', error)
+    }
+  }
+
+  private sample(start: number, duration: number, rate: number) {
+    if (!this.mix || !this.field || this.muted || this.paused || this.voices.size >= 16) return
+    const source = this.mix.context.createBufferSource()
+    source.buffer = this.field
+    source.playbackRate.value = rate
+    source.connect(this.mix.scene)
+    source.onended = () => {
+      source.disconnect()
+      this.voices.delete(source)
+    }
+    this.voices.add(source)
+    source.start(0, start, duration)
+  }
+
+  howl() {
+    this.sample(4.8, 2.84, 0.94)
+  }
+
   play(effect: Effect): void {
     if (!this.mix || this.paused || this.muted || this.voices.size >= 16) return
     const { context, scene } = this.mix
@@ -440,6 +482,15 @@ export class Soundscape {
     const interval = effect === 'foot' ? 0.086 : 0.161
     if (now - (this.played.get(effect) ?? -Infinity) < interval) return
     this.played.set(effect, now)
+    if (this.field && effect === 'bark') {
+      const second = Math.random() < 0.5
+      this.sample(second ? 0.69 : 0.105, second ? 0.64 : 0.4, 0.98 + 0.04 * noise())
+      return
+    }
+    if (this.field && effect === 'foot') {
+      this.sample(1.65 + Math.floor(Math.random() * 4) * 0.76, 0.7, 0.98 + 0.1 * noise())
+      if (this.voices.size >= 16) return
+    }
     const variants = this.buffers.get(effect) ?? []
     const count = effect === 'foot' ? 5 : effect === 'bark' ? 2 : 1
     if (variants.length < count) {
@@ -459,7 +510,7 @@ export class Soundscape {
     voice.start()
   }
 
-  update(time: number, storm: number, fire: number, paused: boolean): void {
+  update(time: number, storm: number, fire: number, paused: boolean, river = 0): void {
     if (paused !== this.paused) {
       this.paused = paused
       if (paused && this.activeLine && this.mix) {
@@ -481,6 +532,7 @@ export class Soundscape {
     const now = context.currentTime
     if (now < this.nextWind) return
     this.nextWind = now + 0.076
+    this.river?.level.gain.setTargetAtTime(unit(river) * 0.42, now, 0.34)
     const strength = unit(storm)
     const swell =
       0.53 + 0.26 * Math.sin(time * 1.13) + 0.13 * Math.sin(time * 2.54) + 0.08 * Math.cos(time * 4.2)
@@ -500,6 +552,10 @@ export class Soundscape {
     this.stopDialogue()
     this.dialogueBuffer = undefined
     const { context, wind, flames } = this.mix
+    this.river?.source.stop()
+    this.river?.level.disconnect()
+    this.river = undefined
+    this.field = undefined
     wind.stop()
     flames.stop()
     for (const voice of this.voices) voice.stop()

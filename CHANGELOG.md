@@ -2,7 +2,16 @@
 
 The first three playable milestones were imported into this repository from local development. The public snapshots include the playable assets and Blender generators. Local editor files are excluded because they can embed machine-specific paths.
 
-## 0.5.0 | Mara’s narration
+## 0.6.0 | Timberline
+
+- Replaced Mara’s opening narration with shorter spoken reactions. The game now plays 24 event cues across both chapters, including separate river route lines and checkpoint recovery.
+- Added a playable forest trail from First light to the canyon, with foraging, a spruce bridge, a shallow ford, a wolf encounter and a ridge campsite.
+- Added health, hunger, morale, injury care, companion condition, weighted supplies, camp crafting and five trainable skills. Equipment and skills change crossing and wolf outcomes.
+- Preserved lake saves and added checkpoints for the journey through Timberline.
+- Mixed recorded snow steps, barks, a distant howl and moving water into the game. Both audio tracks are included in the web cache and standalone game.
+- Added tests for the field pack, both river routes, the wolf, wildlife and environmental sounds, save migration and browser play through the ridge.
+
+## [0.5.0 | Mara’s narration](https://github.com/tirs/Northbound/commit/ad8ba121ffc67b732834567f64eb6f7cadd99be6)
 
 - Embedded an original English voice performance in the hosted game and single-file build. The story plays automatically from the opening shot to First light, with a separate line on checkpoint recovery.
 - Replaced device voice selection, recording imports and previews with a single volume slider. Sound, captions and the replay key remain available.

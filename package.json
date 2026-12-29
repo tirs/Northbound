@@ -1,6 +1,6 @@
 {
   "name": "northbound",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "test": "node --experimental-strip-types --test --experimental-test-isolation=none tests/*.test.mjs",
     "verify": "node tests/browser.mjs",
+    "verify:timberline": "node --experimental-strip-types tests/timber-browser.mjs",
     "standalone": "npm run build && node scripts/standalone.mjs"
   },
   "dependencies": {

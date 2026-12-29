@@ -1,4 +1,4 @@
-import { height } from '../game/expedition'
+import { lakeHeight as height } from '../game/expedition'
 export function makeTerrain() {
   const data: number[] = []
   const grid: number[] = []

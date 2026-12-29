@@ -1,4 +1,5 @@
 import type { SceneViewer } from '../game/viewer'
+import { wolfLookAt } from '../game/river.ts'
 import { mat4 } from 'gl-matrix'
 import {
   bearing,
@@ -53,13 +54,20 @@ export function camera(game: Expedition, aspect: number, quiet = false, viewer?:
         t < 10
           ? Math.hypot(eye[0] - 0.89, eye[1] - 0.791, eye[2] + 1.145)
           : Math.hypot(eye[0], eye[1] - 1.58, eye[2] + 0.143)
+  } else if (mode === 'ending' && game.stage >= 11) {
+    const u = quiet ? 0 : clamp(t / 7)
+    const sweep = u * u * (3 - 2 * u)
+    eye = [-9.8 + 3.2 * sweep, height(-6, -193) + 1.68 + 1.89 * sweep, -187.45 + 3.65 * sweep]
+    aim = [-5.9 + 2.1 * sweep, height(-6, -193) + 1.18 + 1.69 * sweep, -193.6 - 8.6 * sweep]
+    fov = 0.752 + 0.243 * sweep
   } else if (mode === 'ending') {
     eye = [-14 + Math.sin(t * 0.06 + 1.2) * 5.6, 1.8 + t * 0.035, -84 + Math.cos(t * 0.06 + 1.2) * 5.6]
     aim = [-14, 1.08, -85]
     fov = 0.72
   } else {
     const swing = quiet ? 0 : Math.sin(game.walkCycle * 12.566) * 0.024 * clamp(game.speed * 0.65)
-    const center = forward(s.mara, s.yaw, 0, 0.68)
+    const shoulder = game.stage === 15 && s.wolfSeen ? 0.26 * clamp((8.45 - game.range) / 3.6) : 0
+    const center = forward(s.mara, s.yaw, 0, 0.68 + shoulder)
     const base = height(s.mara.x, s.mara.z) + 1.3 + swing
     let distanceBack = 3.75
     const behind = (n: number) => forward(center, s.yaw, -n * Math.cos(game.pitch))
@@ -85,6 +93,12 @@ export function camera(game: Expedition, aspect: number, quiet = false, viewer?:
     const a = forward(center, s.yaw, 1.2)
     aim = [a.x, base - 1.2 * Math.sin(game.pitch), a.z]
     fov += game.speed * 0.011
+    if (!quiet && game.stage === 15 && game.goTo && s.wolfSeen) {
+      const u = clamp((8.45 - game.range) / 3.6)
+      const focus = at(wolfLookAt, 0.78)
+      aim = blend(aim, focus, u * 0.89)
+      fov = mix(fov, 0.689, u)
+    }
     const shot = game.interaction
     if (shot && !quiet) {
       const linear = clamp(Math.min(shot.elapsed, 2.2 - shot.elapsed) / 0.59)
@@ -93,9 +107,15 @@ export function camera(game: Expedition, aspect: number, quiet = false, viewer?:
       const dir = bearing(s.mara, shot.pos)
       const focus = forward(s.mara, dir, sideView ? 0.55 : 0.45)
       const side = shot.stage === 0 ? 1 : -1
-      const dolly = forward(s.mara, dir, sideView ? -0.26 : -1.76, side * (sideView ? 2.41 : 1.46))
-      const newEye = at(dolly, sideView ? 0.77 : 1.16)
-      const target = at(focus, 0.68)
+      const wide = shot.stage === 11 || shot.stage === 13
+      const dolly = forward(
+        s.mara,
+        dir,
+        sideView ? -0.26 : -1.76,
+        side * (sideView ? 2.41 : wide ? 2.04 : 1.46),
+      )
+      const newEye = at(dolly, sideView ? 0.77 : wide ? 1.37 : 1.16)
+      const target = at(focus, wide ? 0.91 : 0.68)
       eye = blend(eye, newEye, ease)
       aim = blend(aim, target, ease)
       fov = mix(fov, 0.785, ease)

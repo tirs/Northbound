@@ -6,6 +6,9 @@ import * as shader from './shaders'
 import { camera } from './camera'
 import { makeTerrain } from '../world/terrain'
 import { makeForest } from '../world/forest'
+import { riverSurface, timberTerrain, riverZ } from '../world/timber'
+import { wolfLookAt } from '../game/river.ts'
+import { makeWaymarks } from '../world/waymarks'
 import {
   type Expedition,
   type Point,
@@ -102,13 +105,15 @@ class Program {
 class StaticMesh {
   vao: WebGLVertexArrayObject
   count: number
+  private buffer: WebGLBuffer
   constructor(
     private gl: GL,
     data: Float32Array,
   ) {
     this.vao = gl.createVertexArray()!
     gl.bindVertexArray(this.vao)
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+    this.buffer = gl.createBuffer()!
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW)
     for (let i = 0; i < 3; i++) {
       gl.enableVertexAttribArray(i)
@@ -117,6 +122,13 @@ class StaticMesh {
     this.count = data.length / 9
     gl.bindVertexArray(null)
   }
+  replace(data: Float32Array) {
+    const gl = this.gl
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW)
+    this.count = data.length / 9
+  }
+
   draw(p: Program) {
     p.int('skinned', 0)
     p.int('material', 0)
@@ -135,6 +147,11 @@ function place(pos: Point, yaw = 0, offset = 0, scale = 1) {
 }
 export function weather(game: Expedition) {
   const s = game.state
+  if (game.stage >= 11) {
+    const ridge = clamp((-s.mara.z - 170) / 28)
+    const storm = 0.092 + 0.115 * ridge
+    return { storm, dusk: 0.018 + ridge * 0.045, heat: 0 }
+  }
   const storm = clamp(0.025 + (-s.mara.z - 12) / 75, 0, 0.86) * (game.isLit ? 0.23 : 1)
   const dusk =
     game.mode === 'ending'
@@ -205,6 +222,13 @@ export class Renderer {
   private lens: Program
   private shadow: WebGLFramebuffer
   private shadowSize: number
+  private timber = false
+  private river?: StaticMesh
+  private fruit?: StaticMesh
+  private signs?: StaticMesh
+  private wolf?: Model
+  private wolfStart?: number
+  private retreat?: number
   private markBuffer: WebGLBuffer
   private marks: WebGLVertexArrayObject
   private trail = new Float32Array(26 * 6 * 9)
@@ -282,7 +306,77 @@ export class Renderer {
       )
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
   }
+  // Reuse the five large GPU buffers as chapters change. Keep Chapter 1 free
+  // of the river geometry and the extra animation state until the first trek.
+  private switchValley(timber: boolean, low: boolean) {
+    this.timber = timber
+    this.ground.replace(timber ? timberTerrain() : makeTerrain())
+    const forest = makeForest(timber, low)
+    this.forest.replace(forest.solid)
+    this.grass.replace(forest.grass)
+    this.trees.replace(forest.treeline)
+    this.branches.replace(forest.branches)
+    this.lastMark = undefined
+    if (timber && !this.river) {
+      this.river = new StaticMesh(this.gl, riverSurface())
+      const { landmarks, fruit } = makeWaymarks()
+      this.signs = new StaticMesh(this.gl, landmarks)
+      this.fruit = new StaticMesh(this.gl, fruit)
+      this.wolf = new Model(this.gl, this.objects.kite)
+    }
+  }
+
+  private wolfPose(game: Expedition, t: number) {
+    if (
+      game.stage < 15 ||
+      game.stage > 16 ||
+      !this.wolf ||
+      (this.wolfStart !== undefined && t < this.wolfStart)
+    ) {
+      this.wolfStart = undefined
+      this.retreat = undefined
+      return
+    }
+    if (game.stage === 15) {
+      this.wolfStart ??= t
+      this.retreat = undefined
+    }
+    if (this.wolfStart === undefined) return
+    if (game.stage === 16) this.retreat ??= t
+    const leave = this.retreat === undefined ? 0 : t - this.retreat
+    if (leave > 5) return
+    const age = (this.retreat ?? t) - this.wolfStart
+    const u = Math.min(1, age / 9)
+    const x = wolfLookAt.x + (1 - u) * 8.9 - Math.max(0, leave - 0.54) * 3.6
+    const z = wolfLookAt.z - (1 - u) * 1.56 - leave * 1.9
+    const turn = clamp((age - 8.5) / 0.92)
+    const idle = age >= 9
+    const facing = -1.416 + turn * 1.45 + Math.sin(t * 0.734) * 0.03
+    const yaw = facing + (-2.1 - facing) * clamp(leave / 0.52)
+    const action = leave > 0.35 ? 'Trot' : idle ? 'Idle' : 'Walk'
+    const phase =
+      action === 'Idle'
+        ? t
+        : (action === 'Trot' ? leave * 2.65 : age * 1.32) * this.wolf.duration(action)
+    this.wolf.pose(action, phase, t, {
+      orient: idle ? 1 : 0.4,
+      closeJaw: 1,
+      ears: 0.32,
+      blink: 0,
+      tilt: 0,
+      headYaw: idle ? 0.21 * Math.sin(t * 1.49) : -0.42,
+      headPitch: -0.15,
+      horizontal: 0,
+      elevation: 0,
+    })
+    const root = place({ x, z }, yaw)
+    mat4.scale(root, root, [1.04, 1.22, 1.19])
+    return root
+  }
+
   render(game: Expedition, t: number, low = false, quiet = false, viewer?: SceneViewer) {
+    const timber = game.stage >= 11
+    if (timber !== this.timber) this.switchValley(timber, low)
     const gl = this.gl,
       w = gl.drawingBufferWidth,
       h = gl.drawingBufferHeight
@@ -292,7 +386,7 @@ export class Renderer {
       d = s.dog
     let { storm, dusk } = weather(game)
     const vp = view.viewProjection
-    const sun: [number, number, number] = [0.788, 0.38, -0.485]
+    const sun: [number, number, number] = timber ? [0.335, 0.309, -0.89] : [0.788, 0.38, -0.485]
     const shadowVP = mat4.ortho(mat4.create(), -21, 21, -21, 21, 1, 110)
     const focus = forward(p, s.yaw, 6)
     const lightView = mat4.lookAt(
@@ -307,6 +401,7 @@ export class Renderer {
       u.xyz('eye', ...view.eye)
       u.xyz('light', ...sun)
       u.f('time', t)
+      u.int('timber', timber ? 1 : 0)
       u.f('storm', storm)
       u.f('dusk', dusk)
       u.int('mountain', imageUnits.range)
@@ -345,8 +440,8 @@ export class Renderer {
     const reaching = shot && shot.elapsed < 1.13 ? shot.stage : -1
     if (game.stage < 2 || reaching === 1) list.push(['case', place(cargo, 0.56)])
     if (game.stage < 5 || reaching === 4) list.push(['case', place(medicine, -0.7)])
-    if (game.stage >= 9 && reaching !== 8) list.push(['shelter', place(tent, -0.23, -0.09)])
-    if (distance(p, camp) < 75) list.push(['firepit', place(camp, 0, -0.04)])
+    if (!timber && game.stage >= 9 && reaching !== 8) list.push(['shelter', place(tent, -0.23, -0.09)])
+    if (!timber && distance(p, camp) < 75) list.push(['firepit', place(camp, 0, -0.04)])
     if (game.stage < 8 || reaching === 7)
       wood.forEach((pos, i) => {
         if (
@@ -357,8 +452,20 @@ export class Renderer {
       })
     if (game.carrying >= 0)
       list.push(['firewood', place(forward(d, s.dogHeading, 0.64), -s.dogHeading, 0.51, 0.46)])
+    const wolf = this.wolfPose(game, t)
     const draw = (prog: Program) => {
       for (const [key, root] of list) this.objects[key].draw(prog.id, root)
+      if (wolf) {
+        prog.int('wild', 1)
+        this.wolf!.draw(prog.id, wolf, true)
+        prog.int('wild', 0)
+      }
+      if (timber) {
+        prog.int('kind', 5)
+        this.signs!.draw(prog)
+        if (game.stage === 11 || reaching === 11) this.fruit!.draw(prog)
+        prog.int('kind', 0)
+      }
     }
     const leaves = (prog: Program, projection: mat4, shadowPass = false) => {
       configure(prog)
@@ -404,7 +511,7 @@ export class Renderer {
     u.int('maskTex', imageUnits.mask)
     u.int('wearTex', imageUnits.wear)
     const mirror = this.mirror
-    const reflect = !low && mirror.ok && p.z > -60
+    const reflect = !low && mirror.ok && (p.z > -60 || (timber && Math.abs(p.z - riverZ) < 17))
     if (reflect) {
       // Keep the reflection texture out of the material sampler set while drawing into it.
       gl.bindFramebuffer(gl.FRAMEBUFFER, mirror.frame)
@@ -449,6 +556,10 @@ export class Renderer {
     this.ground.draw(u)
     u.int('kind', 2)
     this.forest.draw(u)
+    if (timber) {
+      u.int('kind', 4)
+      this.river!.draw(u)
+    }
     u.int('kind', 0)
     const steps = game.footprints
     if (steps.length) {
@@ -506,7 +617,7 @@ export class Renderer {
       this.fx.xyz('source', pos.x, height(pos.x, pos.z) + y, pos.z)
       gl.drawArrays(gl.POINTS, 0, n)
     }
-    dust(1, 65, { x: -2.8, z: -11.7 }, 1.04)
+    if (!timber) dust(1, 65, { x: -2.8, z: -11.7 }, 1.04)
     dust(0, Math.round((low ? 740 : 1520) * (1 + storm * 3)), p, 0)
     if (!shot) dust(5, 16, forward(p, s.heading, 0.21), 1.52)
     dust(5, 9, forward(d, s.dogHeading, 0.65), 0.71)

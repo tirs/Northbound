@@ -9,9 +9,9 @@
     <meta name="theme-color" content="#06121d" />
     <meta
       name="description"
-      content="Survive the first night on Glacial Lake with Mara and her avalanche dog, Kite."
+      content="Travel from Glacial Lake into Timberline with Mara and her avalanche dog, Kite."
     />
-    <title>Northbound | Glacial Lake</title>
+    <title>Northbound | Glacial Lake and Timberline</title>
     <link rel="icon" href="./mark.svg" />
     <link rel="manifest" href="./manifest.webmanifest" />
   </head>
@@ -55,7 +55,7 @@
         <symbol id="bolt" viewBox="0 0 24 24"><path d="M14 2 5 14h6l-1 8 9-12h-6z" /></symbol>
       </defs>
     </svg>
-    <canvas id="scene" aria-label="Glacial Lake 3D world" tabindex="-1"></canvas>
+    <canvas id="scene" aria-label="Northbound 3D world" tabindex="-1"></canvas>
     <main id="title">
       <div id="keyart"></div>
       <canvas id="spindrift"></canvas>
@@ -64,7 +64,9 @@
           <svg class="ridge"><use href="#peaks" /></svg><span>ALASKA RANGE</span>
         </div>
         <h1>NORTHBOUND</h1>
-        <p class="chapter">Chapter 01 <i></i> Glacial Lake</p>
+        <p class="chapter">
+          <span id="chapterNo">Chapter 01</span><i></i><span id="chapterName">Glacial Lake</span>
+        </p>
         <nav>
           <button id="resumeGame" class="primary" hidden>
             Continue <svg><use href="#arrow" /></svg>
@@ -77,7 +79,7 @@
           <button id="options">Settings</button>
         </nav>
       </section>
-      <div id="edition">Opening build <i></i> v0.5.0</div>
+      <div id="edition">Chapters 01 and 02 <i></i> v0.6.0</div>
     </main>
     <div id="utilities">
       <button id="sound" class="icon" aria-label="Mute sound">
@@ -99,7 +101,7 @@
     </div>
     <div id="hud" hidden>
       <section id="task">
-        <div class="eyebrow"><i></i> Glacial Lake</div>
+        <div class="eyebrow"><i></i><span id="region">Glacial Lake</span></div>
         <strong id="objective"></strong>
         <p id="hint"></p>
       </section>
@@ -131,7 +133,8 @@
           <svg><use href="#paw" /></svg><span>Kite</span> <kbd>Q</kbd>
         </button>
         <button id="inventory" aria-label="Open pack">
-          <svg><use href="#pack" /></svg><span>Pack</span> <kbd>I</kbd>
+          <svg><use href="#pack" /></svg><span>Pack</span> <kbd>I</kbd
+          ><b id="marks" aria-hidden="true" hidden></b>
         </button>
       </div>
       <div id="stick"><div></div></div>

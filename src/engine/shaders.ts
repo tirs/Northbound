@@ -1,3 +1,5 @@
+import { channelRocks } from '../world/timber.ts'
+
 export const meshVertex = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 position;
@@ -11,6 +13,7 @@ out vec3 rest;
 uniform mat4 model,viewProjection;
 uniform mat4 bones[52];
 uniform int skinned;
+uniform highp int wild;
 out vec3 P,N,C;
 void main(){
  mat4 transform=model;
@@ -19,7 +22,14 @@ void main(){
           bones[int(joints.z)]*weights.z+bones[int(joints.w)]*weights.w;
    transform=model*b;
  }
- vec4 w=transform*vec4(position,1.);
+ vec3 body=position;
+ if(wild==1){
+   body.z+=.049*smoothstep(.57,.72,position.z);
+   body.y-=.062*smoothstep(.34,.71,position.z);
+   body.y+=.038*smoothstep(.35,.65,position.y)*(1.-smoothstep(.23,.42,abs(position.z)));
+   body.x*=.91+.2*smoothstep(.27,.45,position.z);
+ }
+ vec4 w=transform*vec4(body,1.);
  uv=uv0; rest=position; P=w.xyz; N=mat3(transform)*normal; C=tint.rgb;
  gl_Position=viewProjection*w;
 }`
@@ -29,6 +39,7 @@ void main(){}
 `
 const world = `
 uniform vec3 eye,light,firePos;
+uniform highp int timber;
 uniform float time,flame,storm,dusk;
 uniform sampler2D mountain,summit;
 float hash(vec2 p){
@@ -51,6 +62,13 @@ vec3 sky(vec3 dir) {
  vec3 plate=mix(front,back,blend);
  vec3 zenith=vec3(.143,.221,.312);
  plate=mix(plate,zenith,smoothstep(-.03,.66,-mix(frontV,backV,blend)));
+ if(timber==1){
+   plate=mix(plate,plate*vec3(1.22,1.03,.83)+vec3(.072,.036,.012),1.-smoothstep(.07,.51,dir.y));
+   plate=mix(vec3(.642,.693,.73),plate,smoothstep(-.048,.045,dir.y));
+   float gleam=max(0.,dot(dir,light));
+   plate+=vec3(.35,.191,.058)*pow(gleam,12.);
+   plate+=vec3(1.7,1.35,.86)*smoothstep(.99965,.99996,gleam);
+ }
  float halo=pow(max(0.,dot(dir,light)),29.);
  return plate+vec3(1.,.63,.34)*(.135*halo+.54*pow(halo,13.));
 }
@@ -91,6 +109,7 @@ in vec3 P,N,C;
 in vec3 rest;
 in vec2 uv;
 uniform int material,mirrored,hasReflection;
+uniform highp int wild;
 uniform sampler2D faceTex,coatTex,maskTex,wearTex,iceMirror;
 out vec4 pixel;
 uniform int kind;
@@ -106,6 +125,53 @@ uniform vec3 wreckPos;
 ` +
   world +
   `
+
+// Small wakes share their anchors with the channel boulders.
+float wake(vec2 at,vec3 rock){
+  vec2 q=(at-rock.xy)/rock.z;
+  float pool=length(q*vec2(.73,1.));
+  float spume=1.-smoothstep(.88,1.41,pool);
+  float v=abs(abs(q.y)-.72-.2*q.x);
+  return max(spume, (1.-smoothstep(.0,.35,v))*smoothstep(.0,.45,q.x)*(1.-smoothstep(.52,3.2,q.x)));
+}
+float wade(vec2 at,vec2 actor){
+  float d=length(at-actor);
+  float ring=.52+.48*sin(d*32.-time*9.);
+  return ring*(1.-smoothstep(.14,.89,d));
+}
+vec3 current(vec2 p,vec3 v,float direct) {
+  float ford=1.-smoothstep(1.7,3.52,abs(p.x-14.));
+  float depth=1.-smoothstep(2.96,4.44,abs(p.y+154.)+.29*noise(p*1.12));
+  float speed=time*1.13;
+  vec2 flow=p-vec2(speed,0.);
+  float broad=noise(flow*vec2(1.23,2.45));
+  float small=noise((p-vec2(time*.69,0.))*vec2(2.92,8.7)+broad*1.88);
+  float ripple=noise(flow*vec2(7.4,24.2)+small*1.24);
+  float turbulence=0.;
+  ${channelRocks.map(([x, z, r]) => 'turbulence=max(turbulence,wake(p,vec3(' + [x, z, r].map((n) => n.toFixed(2)).join(',') + ')));').join('\n  ')}
+  float splash=max(wade(p,actors.xy),wade(p,actors.zw))*ford;
+  float churn=max(turbulence,.61*ford)+.63*splash;
+  vec2 slope=vec2(small-.51+.12*sin(flow.x*3.28),ripple-.5+.21*(broad-.5))*(1.+churn*.86);
+  vec3 n=normalize(vec3(.105*slope.x,1.,.207*slope.y));
+  vec3 r=reflect(-v,n);
+  r.y=max(.002,r.y);
+  float fresnel=.18+.7*pow(1.-clamp(dot(v,n),.0,1.),3.);
+  vec3 reflected=sky(normalize(r));
+  if(hasReflection==1){
+    vec2 coord=gl_FragCoord.xy/size+slope*vec2(.018,.084);
+    vec4 local=texture(iceMirror,coord);
+    reflected=reflected*(1.-local.a)+local.rgb;
+  }
+  vec3 bed=mix(vec3(.187,.267,.268),vec3(.044,.208,.223),depth*(1.-ford));
+  bed+=vec3(.079,.108,.094)*noise(p*7.+small*.63)*(1.-depth*.86*(1.-ford));
+  vec3 c=mix(bed,reflected*vec3(.71,.86,.91),fresnel);
+  float gloss=max(dot(normalize(r),light),0.);
+  c+=vec3(1.,.73,.45)*(pow(gloss,240.)*.94+pow(gloss,46.)*.34)*direct;
+  float foam=max(churn,smoothstep(3.67,4.33,abs(p.y+154.)));
+  foam=smoothstep(.65,1.085,.46*foam+.28*broad+.26*small+.27*ripple);
+  c=mix(c,vec3(.78,.868,.863),foam);
+  return c*(.75+.25*direct);
+}
 
 // The blink follows the eye contours in the head's UV chart.
 vec3 eyelid(vec3 skin, vec2 coords){
@@ -171,7 +237,28 @@ void main(){
   pixel=vec4(vec3(pressed*.958,pressed*.981,pressed),1.);
   return;
  }
- if(kind==1){
+ if(kind==4){
+   finish=current(P.xz,v,direct);
+ }else if(kind==1 && timber==1){
+   vec2 p=P.xz;
+   float age=texture(wearTex,p*.46).r;
+   float drift=noise(p*vec2(.61,.34))+.41*noise(p*3.4)+.2*noise(p*15.7);
+   float loam=smoothstep(.49,.94,C.r+.48*(drift-.83)+.6*(age-.57));
+   float bank=1.-smoothstep(.02,.42,P.y+.2*(drift-.63));
+   float grain=clamp(.83+(age-.59)*.85+drift*.085,.54,1.18);
+   vec3 powder=vec3(.722,.792,.876)*grain;
+   vec3 stone=vec3(.174,.157,.138)*grain*grain;
+   vec3 ground=mix(powder,stone,max(.47*loam,bank));
+   if(P.z< -201.){
+     vec2 wall=vec2(P.x+P.z*.77,P.y+P.z*.19-P.x*.29);
+     float gash=noise(wall*vec2(.57,1.57))+.66*noise(wall*3.12)+.32*noise(wall*7.);
+     float cliff=smoothstep(.16,.47,1.-n.y+.32*(gash-.84));
+     vec3 granite=vec3(.14,.137,.135)*grain*grain*(.11+gash*gash*.86);
+     ground=mix(ground,granite,cliff*(1.-smoothstep(-207.,-201.,P.z)));
+   }
+   float contact=.74*exp(-3.8*length(p-actors.xy))+.55*exp(-3.51*length(p-actors.zw));
+   finish=sqrt(ground*(ambient*.825+sunlight*direct*slope*1.39))*(.8+.2*shade)*(1.-contact);
+ }else if(kind==1){
   vec2 p=P.xz;
 
   float grain=texture(wearTex,p*.438).r-.596;
@@ -225,6 +312,14 @@ void main(){
     // Warm wrapped light through the hood keeps skin detail in the shade.
     lightMix=vec3(.5,.505,.522)+.55*ambient+vec3(.37,.236,.172)*max(0.,.47+.53*dot(n,light))*(.36+.64*direct);
     sheen*=.12;
+  }else if(wild==1 && material==2){
+    float strand=noise(uv*vec2(665.,855.));
+    float pelt=dot(texture(coatTex,uv).rgb,vec3(.2,.7,.1));
+    float mantle=smoothstep(.35,.63,rest.y) * (1.-smoothstep(.28,.62,rest.z));
+    float salt=clamp(.56*pelt+.17*strand+.19*albedo.r+.14*max(0.,-rest.y+.59)-.18*mantle,0.,1.);
+    albedo=mix(vec3(.038,.036,.032),vec3(.61,.596,.56),salt*salt);
+    lightMix=ambient*.98+sunlight*(.09+.65*slope)*direct;
+    sheen*=.22;
   }else if(material==2){
     vec3 fur=pow(texture(coatTex,uv).rgb,vec3(2.2));
     albedo=mix(albedo,fur,.58);
@@ -331,6 +426,14 @@ void main(){
     albedo=mix(albedo*.78,pigment,rimHair*.76);
     lightMix=ambient+sunlight*direct*slope*.56;
     sheen*=.059;
+  }else if(kind==5){
+    float weathering=texture(wearTex,(P.xz+vec2(.65,.34)*P.y)*.52).r;
+    vec2 grain=vec2(P.x+P.z,P.y)*vec2(35.,2.);
+    if(abs(n.y)>.52)grain=P.xz*vec2(3.,37.);
+    float fiber=noise(grain);
+    albedo*=clamp(.91+1.84*(weathering-.59)+.4*(fiber-.5),.37,1.35);
+    lightMix+=vec3(.092,.073,.055);
+    sheen*=.18;
   }else if(kind==2){
     float rock=texture(wearTex,plane*.7).r;
     float cap=smoothstep(.51,.72,n.y+.275*(noise(plane*5.)-.5)+.49*(rock-.61));
@@ -343,6 +446,12 @@ void main(){
  }
  float haze=1.-exp(-pow(d*(.00695+storm*.0195),1.61));
  vec3 mist=mix(vec3(.558,.636,.703),vec3(.735,.78,.84),storm);
+ if(timber==1){
+   float glow=pow(max(0.,dot(-v,light)),7.);
+   mist=mix(vec3(.605,.689,.761),vec3(1.,.818,.618),glow*.83);
+   haze=clamp(haze+glow*.125*smoothstep(1.,25.,d),0.,1.);
+   haze=max(haze,(1.-smoothstep(-7.,8.,P.y))*(1.-smoothstep(-226.,-207.,P.z)));
+ }
  finish=mix(finish,mist,clamp(haze,0.,.95));
  pixel=vec4(grade(finish,gl_FragCoord.xy/size),1.);
 }
@@ -460,6 +569,13 @@ void main(){
   if(branches==2)needlesRGB*=vec3(.84,.96,1.09);
   float backlight=max(0.,dot(normalize(P-eye),light));
   needlesRGB+=vec3(.19,.106,.047)*pow(backlight,5.)*(.38+.62*shade);
+  if(timber==1){
+    float glow=pow(backlight,7.);
+    mist=mix(vec3(.605,.689,.761),vec3(1.,.818,.618),glow*.83);
+    haze+=glow*.125*smoothstep(1.,25.,d);
+    needlesRGB*=vec3(.983,1.022,.951);
+    needlesRGB+=vec3(.23,.158,.06)*glow;
+  }
   vec3 c=mix(needlesRGB,mist,clamp(haze,0.,.95));
   pixel=vec4(grade(c,vec2(.5)),1.);
 }`

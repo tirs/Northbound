@@ -19,6 +19,7 @@ for (const d of ['models', 'images', 'audio']) {
   }
 }
 if (!assets['audio/mara.mp3']) throw new Error('Missing Mara narration in the standalone game')
+if (!assets['audio/wild.mp3']) throw new Error('Missing field effects in the standalone game')
 const markup = read('dist/index.html', 'utf8')
 const bundle = markup.match(/<script type="module"[^>]*src="(.+?)"><\/script>/)
 const sheet = markup.match(/<link rel="stylesheet"[^>]*href="(.+?)">/)
